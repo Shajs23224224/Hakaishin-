@@ -1,6 +1,8 @@
 {
   "IntervaloHakaiTicks": 10,
-  "RadioHakai": 640,
+  "RadioHakai": 160,
+  "RadioHakaiAmpliado": 240,
+  "ProbabilidadAlcanceAmpliado": 50,
   "CooldownHakaiTicks": 30,
   "CosteHakai": 35,
   "ProtegerJefes": false,

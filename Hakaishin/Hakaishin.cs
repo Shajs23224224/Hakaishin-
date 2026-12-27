@@ -20,7 +20,9 @@ namespace Hakaishin
     {
         // Distancias en píxeles (16 px = 1 bloque). Tiempos en ticks (60 = 1 s).
         public int IntervaloHakaiTicks = 10;
-        public float RadioHakai = 640f;
+        public float RadioHakai = 160f;              // 10 bloques: alcance base
+        public float RadioHakaiAmpliado = 240f;      // 15 bloques: alcance ampliado
+        public float ProbabilidadAlcanceAmpliado = 50f;
         public int CooldownHakaiTicks = 30;
         public float CosteHakai = 17.5f;
         public bool ProtegerJefes = false;
@@ -70,6 +72,9 @@ namespace Hakaishin
         {
             IntervaloHakaiTicks = Math.Clamp(IntervaloHakaiTicks, 5, 10);
             CooldownHakaiTicks = Math.Clamp(CooldownHakaiTicks, 30, 150);
+            RadioHakai = Math.Clamp(RadioHakai, 16f, 160f);
+            RadioHakaiAmpliado = Math.Clamp(RadioHakaiAmpliado, RadioHakai, 240f);
+            ProbabilidadAlcanceAmpliado = Math.Clamp(ProbabilidadAlcanceAmpliado, 0f, 100f);
             CosteHakai = Math.Max(CosteHakai, 5f);
             CooldownEsferasTicks = Math.Max(CooldownEsferasTicks, 30);
             CosteEsferas = Math.Max(CosteEsferas, 3f);
@@ -405,9 +410,15 @@ namespace Hakaishin
             Vector2 origen = p.TPlayer.Center;
             if (ZonaProtegida(origen)) return;
 
-            NPC npc = NpcMasCercano(origen, _cfg.RadioHakai, out float distNpc);
-            TSPlayer rival = RivalMasCercano(p, origen, _cfg.RadioHakai, out float distRival);
-            if (npc == null && rival == null) return;
+            // Cada lanzamiento usa un círculo de 10 bloques o, con 50 % de probabilidad,
+            // un círculo ampliado de 15 bloques. La distancia se mide en 360 grados.
+            bool alcanceAmpliado = Random.Shared.NextDouble() * 100.0 < _cfg.ProbabilidadAlcanceAmpliado;
+            float radio = alcanceAmpliado ? _cfg.RadioHakaiAmpliado : _cfg.RadioHakai;
+
+            NPC npc = NpcMasCercano(origen, radio, out float distNpc);
+            TSPlayer rival = RivalMasCercano(p, origen, radio, out float distRival);
+            Projectile proyectil = ProyectilMasCercano(origen, radio, p, out float distProyectil);
+            if (npc == null && rival == null && proyectil == null) return;
 
             // El coste base ya está reducido al 50 %. Cada lanzamiento tiene además
             // un 50 % de probabilidad de recibir otro descuento del 50 %.
@@ -420,16 +431,24 @@ namespace Hakaishin
             e.HakaiListo = _tick + _cfg.CooldownHakaiTicks;
 
             bool contraJugador = rival != null && distRival < distNpc;
-            Vector2 pos = contraJugador ? rival.TPlayer.Center : npc.Center;
-            string nombre = contraJugador ? rival.Name : npc.FullName;
-            float distancia = contraJugador ? distRival : distNpc;
+            Vector2 pos = contraJugador ? rival.TPlayer.Center : npc != null ? npc.Center : proyectil.Center;
+            string nombre = contraJugador ? rival.Name : npc != null ? npc.FullName : $"proyectil tipo {proyectil.type}";
+            float distancia = contraJugador ? distRival : npc != null ? distNpc : distProyectil;
 
             if (contraJugador) rival.DamagePlayer(_cfg.DanoPvP);
-            else Destruir(npc, p, e);
+            else if (npc != null) Destruir(npc, p, e);
 
-            Explosion(p, pos, contraJugador ? rival : null);
+            // Limpia todos los proyectiles ajenos dentro del radio efectivo, sin filtrar
+            // por tipo, daño o bandera hostile/friendly. Conserva los del propio lanzador.
+            int proyectilesDestruidos = DestruirProyectilesEnRadio(p, origen, radio);
+
+            // Si el Hakai solo interceptó proyectiles, evita que su efecto secundario
+            // de explosión altere bloques o dañe jugadores en el punto de intercepción.
+            if (contraJugador || npc != null) Explosion(p, pos, contraJugador ? rival : null);
+            else Particulas(ParticleOrchestraType.BlackLightningHit, pos);
+
             TextoFlotante("HAKAI", new Color(190, 60, 255), pos);
-            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, coste {coste:0.##}{(descuentoExtra ? " (50% adicional)" : "")}, energía {(int)e.Energia}");
+            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, alcance {(radio / 16f):0.0}, proyectiles eliminados {proyectilesDestruidos}, coste {coste:0.##}{(descuentoExtra ? " (50% adicional)" : "")}, energía {(int)e.Energia}");
         }
 
         // Un jefe con varias partes cuenta como un solo enemigo.
@@ -695,6 +714,46 @@ namespace Hakaishin
             if (npc.boss || NPCID.Sets.ShouldBeCountedAsBossForBestiary[npc.type] || PartesDeJefe.Contains(npc.type)) return true;
             int raiz = npc.realLife;
             return raiz >= 0 && raiz < Main.maxNPCs && Main.npc[raiz].boss;
+        }
+
+        // Intercepta proyectiles de cualquier tipo dentro del círculo del Hakai.
+        // Se excluyen únicamente los que pertenecen al propio jugador para no cancelar
+        // sus disparos, armas canalizadas o esbirros.
+        private Projectile ProyectilMasCercano(Vector2 origen, float radio, TSPlayer p, out float distancia)
+        {
+            Projectile mejor = null;
+            distancia = float.MaxValue;
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile pr = Main.projectile[i];
+                if (!pr.active || pr.owner == p.Index) continue;
+
+                float d = Vector2.Distance(origen, pr.Center);
+                if (d > radio || d >= distancia) continue;
+                mejor = pr;
+                distancia = d;
+            }
+            return mejor;
+        }
+
+        private int DestruirProyectilesEnRadio(TSPlayer p, Vector2 origen, float radio)
+        {
+            int destruidos = 0;
+            float radioCuadrado = radio * radio;
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile pr = Main.projectile[i];
+                if (!pr.active || pr.owner == p.Index) continue;
+
+                if (Vector2.DistanceSquared(origen, pr.Center) > radioCuadrado) continue;
+
+                int clave = pr.key;
+                int propietario = pr.owner;
+                pr.active = false;
+                NetMessage.SendData(29, -1, -1, NetworkText.Empty, clave, propietario); // KillProjectile
+                destruidos++;
+            }
+            return destruidos;
         }
 
         private NPC NpcMasCercano(Vector2 origen, float radio, out float distancia)
