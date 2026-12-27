@@ -21,7 +21,7 @@ namespace Hakaishin
         // Distancias en píxeles (16 px = 1 bloque). Tiempos en ticks (60 = 1 s).
         public int IntervaloHakaiTicks = 10;
         public float RadioHakai = 640f;
-        public int CooldownHakaiTicks = 150;
+        public int CooldownHakaiTicks = 30;
         public float CosteHakai = 35f;
         public bool ProtegerJefes = false;
         public float PorcentajeVidaJefe = 100f; // 100 = el Hakai destruye al jefe de un golpe
@@ -47,7 +47,7 @@ namespace Hakaishin
         public float EnergiaPorHabilidad = 2f;
         public float EnergiaPorBaja = 8f;
 
-        public int CooldownEsferasTicks = 180;
+        public int CooldownEsferasTicks = 36;
         public float CosteEsferas = 10f;
         public int ProyectilEsfera = 634; // Nebula Blaze (rosa/morado)
         public int DanoEsfera = 80;
@@ -58,7 +58,7 @@ namespace Hakaishin
         public int IntervaloAuraTicks = 45;
         public bool AuraConLuz = true;
 
-        public int CooldownDefensaTicks = 900;
+        public int CooldownDefensaTicks = 180;
         public float CosteDefensa = 20f;
         public int DuracionShadowDodgeTicks = 600;
         public float RadioAmenaza = 128f;
@@ -114,7 +114,7 @@ namespace Hakaishin
         private const string Permiso = "hakaishin.use";
 
         public override string Name => "Hakaishin";
-        public override Version Version => new Version(1, 1, 0);
+        public override Version Version => new Version(1, 2, 0);
         public override string Author => "Yamasha";
         public override string Description => "Modo Hakaishin con habilidades automáticas";
 
@@ -524,7 +524,10 @@ namespace Hakaishin
 
             Gastar(e, _cfg.CosteDefensa);
             e.DefensaLista = _tick + _cfg.CooldownDefensaTicks;
-            p.SetBuff(BuffID.ShadowDodge, _cfg.DuracionShadowDodgeTicks);
+            p.TPlayer.AddBuff(BuffID.ShadowDodge, _cfg.DuracionShadowDodgeTicks);
+            // Mantiene el buff en el estado del servidor y lo envía al cliente.
+            // bypass=true evita que TShock descarte SetBuff tras una amenaza reciente.
+            p.SetBuff(BuffID.ShadowDodge, _cfg.DuracionShadowDodgeTicks, true);
 
             if (cercano != null && EsEnemigoValido(cercano) && !ZonaProtegida(cercano.Center))
             {
