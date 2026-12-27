@@ -558,7 +558,7 @@ namespace Hakaishin
             TSPlayer victima = TShock.Players[args.ID];
             TSPlayer atacante = args.Player;
             if (victima == null || atacante == null || atacante.Index == victima.Index) return;
-            if (Identidad(victima) != e.Identidad || !victima.HasPermission(Permiso)) return;
+            if (Identidad(victima) != e.Identidad || !e.AutorizadoAlActivar) return;
             if (!victima.TPlayer.hostile || !atacante.TPlayer.hostile || !DefensaDisponible(e)) return;
 
             Gastar(e, _cfg.CosteDefensa);
