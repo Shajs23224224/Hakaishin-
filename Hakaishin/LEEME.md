@@ -86,17 +86,20 @@ Permiso de uso para el grupo default:
 Comandos:
 
 ```text
-/hakaishin on
-/hakaishin off
-/hakaishin pause
-/hakaishin resume
+/hakaishin on <nombre de personaje>
+/hakaishin off <nombre de personaje>
+/hakaishin pause <nombre de personaje>
+/hakaishin resume <nombre de personaje>
+/hakaishin
 ```
+
+Un operador con el permiso `hakaishin.use` concede o retira el modo a un personaje conectado. El estado se conserva tras muerte, desconexión y reconexión durante la sesión del servidor; solo `/hakaishin off <nombre>` lo desactiva. El estado en memoria se reinicia al reiniciar el servidor.
 
 ## Funcionamiento descrito por el plugin
 
-- El Hakai selecciona un único objetivo: el enemigo más cercano (NPC, jefe o rival) y explota en el punto de impacto.
+- El Hakai tiene un intervalo de comprobación de 10 ticks y un cooldown de 150 ticks (50% menos que la configuración anterior). Selecciona un único objetivo: el enemigo más cercano (NPC, jefe o rival) y explota en el punto de impacto.
 - Si no encuentra un objetivo, no ejecuta el Hakai ni rompe bloques.
-- La explosión rompe bloques dentro de `RadioBloques`, respetando las protecciones implementadas para muebles, cofres, altares, regiones, spawn, ladrillos protegidos, minerales de hardmode y el suelo bajo el jugador.
+- La explosión tiene un radio reducido a 2 bloques y rompe bloques dentro de `RadioBloques`, respetando las protecciones implementadas para muebles, cofres, altares, regiones, spawn, ladrillos protegidos, minerales de hardmode y el suelo bajo el jugador.
 - La explosión no daña al usuario que la ejecuta. El daño a otros jugadores está sujeto a las reglas PvP y de equipo del plugin.
 - `PorcentajeVidaJefe` controla el porcentaje de vida que se aplica a los jefes; algunos jefes con fases tienen mecánicas especiales.
 - `JugadoresInmunes` contiene los nombres de los jugadores que no deben ser atacados.
