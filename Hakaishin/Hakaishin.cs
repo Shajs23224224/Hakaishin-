@@ -410,14 +410,15 @@ namespace Hakaishin
             Vector2 origen = p.TPlayer.Center;
             if (ZonaProtegida(origen)) return;
 
-            // Cada lanzamiento usa un círculo de 10 bloques o, con 50 % de probabilidad,
-            // un círculo ampliado de 15 bloques. La distancia se mide en 360 grados.
+            // El radio de NPC/jugadores conserva la selección de 10 o 15 bloques.
+            // La intercepción de proyectiles utiliza una tirada independiente de 1, 2 o 3 bloques.
             bool alcanceAmpliado = Random.Shared.NextDouble() * 100.0 < _cfg.ProbabilidadAlcanceAmpliado;
-            float radio = alcanceAmpliado ? _cfg.RadioHakaiAmpliado : _cfg.RadioHakai;
+            float radioObjetivos = alcanceAmpliado ? _cfg.RadioHakaiAmpliado : _cfg.RadioHakai;
+            float radioProyectiles = SeleccionarRadioIntercepcionProyectiles();
 
-            NPC npc = NpcMasCercano(origen, radio, out float distNpc);
-            TSPlayer rival = RivalMasCercano(p, origen, radio, out float distRival);
-            Projectile proyectil = ProyectilMasCercano(origen, radio, p, out float distProyectil);
+            NPC npc = NpcMasCercano(origen, radioObjetivos, out float distNpc);
+            TSPlayer rival = RivalMasCercano(p, origen, radioObjetivos, out float distRival);
+            Projectile proyectil = ProyectilMasCercano(origen, radioProyectiles, p, out float distProyectil);
             if (npc == null && rival == null && proyectil == null) return;
 
             // El coste base ya está reducido al 50 %. Cada lanzamiento tiene además
@@ -438,9 +439,9 @@ namespace Hakaishin
             if (contraJugador) rival.DamagePlayer(_cfg.DanoPvP);
             else if (npc != null) Destruir(npc, p, e);
 
-            // Limpia todos los proyectiles ajenos dentro del radio efectivo, sin filtrar
-            // por tipo, daño o bandera hostile/friendly. Conserva los del propio lanzador.
-            int proyectilesDestruidos = DestruirProyectilesEnRadio(p, origen, radio);
+            // Limpia proyectiles ajenos dentro del radio independiente (1-3 bloques),
+            // sin filtrar por tipo, daño o bandera hostile/friendly.
+            int proyectilesDestruidos = DestruirProyectilesEnRadio(p, origen, radioProyectiles);
 
             // Si el Hakai solo interceptó proyectiles, evita que su efecto secundario
             // de explosión altere bloques o dañe jugadores en el punto de intercepción.
@@ -448,7 +449,7 @@ namespace Hakaishin
             else Particulas(ParticleOrchestraType.BlackLightningHit, pos);
 
             TextoFlotante("HAKAI", new Color(190, 60, 255), pos);
-            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, alcance {(radio / 16f):0.0}, proyectiles eliminados {proyectilesDestruidos}, coste {coste:0.##}{(descuentoExtra ? " (50% adicional)" : "")}, energía {(int)e.Energia}");
+            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, alcance objetivo {(radioObjetivos / 16f):0.0}, radio de proyectiles {(radioProyectiles / 16f):0.0}, proyectiles eliminados {proyectilesDestruidos}, coste {coste:0.##}{(descuentoExtra ? " (50% adicional)" : "")}, energía {(int)e.Energia}");
         }
 
         // Un jefe con varias partes cuenta como un solo enemigo.
@@ -714,6 +715,16 @@ namespace Hakaishin
             if (npc.boss || NPCID.Sets.ShouldBeCountedAsBossForBestiary[npc.type] || PartesDeJefe.Contains(npc.type)) return true;
             int raiz = npc.realLife;
             return raiz >= 0 && raiz < Main.maxNPCs && Main.npc[raiz].boss;
+        }
+
+        // Distribución exclusiva por lanzamiento: 25 % a 1 bloque, 50 % a 2 bloques
+        // y 25 % a 3 bloques. Un bloque equivale a 16 píxeles en Terraria.
+        private static float SeleccionarRadioIntercepcionProyectiles()
+        {
+            int tirada = Random.Shared.Next(0, 100);
+            if (tirada < 25) return 16f; // 25 %: 1 bloque
+            if (tirada < 75) return 32f; // 50 %: 2 bloques
+            return 48f;                  // 25 %: 3 bloques
         }
 
         // Intercepta proyectiles de cualquier tipo dentro del círculo del Hakai.
