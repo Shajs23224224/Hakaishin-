@@ -97,7 +97,8 @@ Un operador con el permiso `hakaishin.use` concede o retira el modo a un persona
 
 ## Funcionamiento descrito por el plugin
 
-- El Hakai tiene un intervalo de comprobación de 10 ticks y un cooldown de 150 ticks (50% menos que la configuración anterior). Selecciona un único objetivo: el enemigo más cercano (NPC, jefe o rival) y explota en el punto de impacto.
+- El Hakai tiene un intervalo de comprobación de 10 ticks y un cooldown de 30 ticks (80% menos que los 150 ticks anteriores). Selecciona un único objetivo: el enemigo más cercano (NPC, jefe o rival) y explota en el punto de impacto.
+- Los cooldowns de esferas y defensa quedan en 36 y 180 ticks, respectivamente (80% menos que 180 y 900 ticks). La duración del buff de Shadow Dodge permanece en 600 ticks (10 segundos).
 - Si no encuentra un objetivo, no ejecuta el Hakai ni rompe bloques.
 - La explosión tiene un radio reducido a 2 bloques y rompe bloques dentro de `RadioBloques`, respetando las protecciones implementadas para muebles, cofres, altares, regiones, spawn, ladrillos protegidos, minerales de hardmode y el suelo bajo el jugador.
 - La explosión no daña al usuario que la ejecuta. El daño a otros jugadores está sujeto a las reglas PvP y de equipo del plugin.
