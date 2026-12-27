@@ -822,7 +822,12 @@ namespace Hakaishin
             CategoriaProyectil categoria = ClasificarProyectil(pr, protegido);
             if (categoria == CategoriaProyectil.Ninguno) return false;
 
-            return TrayectoriaPuedeImpactar(pr, protegido.TPlayer, EsFlecha(categoria));
+            // Todo proyectil hostil o PvP enemigo no-arco se intercepta al entrar
+            // en el radio. Las flechas mantienen predicción de trayectoria para
+            // conservar las que pasan por encima sin cruzar la hitbox del jugador.
+            if (!EsFlecha(categoria)) return true;
+
+            return TrayectoriaPuedeImpactar(pr, protegido.TPlayer, true);
         }
 
         // Devuelve una instantánea completa de las amenazas interceptables en el radio.
