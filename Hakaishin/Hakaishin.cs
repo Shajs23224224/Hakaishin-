@@ -420,7 +420,7 @@ namespace Hakaishin
             Projectile pr = Main.projectile[id];
             NetMessage.SendData(27, -1, -1, NetworkText.Empty, id);                    // crear
             pr.active = false;                                                         // el servidor no la simula
-            NetMessage.SendData(29, -1, -1, NetworkText.Empty, pr.identity, pr.owner); // detonar en los clientes
+            NetMessage.SendData(29, -1, -1, NetworkText.Empty, pr.key, pr.owner); // detonar en los clientes
         }
 
         private void RomperBloques(TSPlayer p, Vector2 pos)
@@ -597,7 +597,7 @@ namespace Hakaishin
 
         private static bool EsJefe(NPC npc)
         {
-            if (npc.boss || NPCID.Sets.ShouldBeCountedAsBoss[npc.type] || PartesDeJefe.Contains(npc.type)) return true;
+            if (npc.boss || NPCID.Sets.ShouldBeCountedAsBossForBestiary[npc.type] || PartesDeJefe.Contains(npc.type)) return true;
             int raiz = npc.realLife;
             return raiz >= 0 && raiz < Main.maxNPCs && Main.npc[raiz].boss;
         }
