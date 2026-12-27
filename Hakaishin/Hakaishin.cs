@@ -19,9 +19,9 @@ namespace Hakaishin
     public class Config
     {
         // Distancias en píxeles (16 px = 1 bloque). Tiempos en ticks (60 = 1 s).
-        public int IntervaloHakaiTicks = 20;
+        public int IntervaloHakaiTicks = 10;
         public float RadioHakai = 640f;
-        public int CooldownHakaiTicks = 300;
+        public int CooldownHakaiTicks = 150;
         public float CosteHakai = 35f;
         public bool ProtegerJefes = false;
         public float PorcentajeVidaJefe = 100f; // 100 = el Hakai destruye al jefe de un golpe
@@ -35,7 +35,7 @@ namespace Hakaishin
         public List<string> JugadoresInmunes = new List<string>();
 
         public bool DestruirBloques = true;
-        public int RadioBloques = 5;
+        public int RadioBloques = 2;
         public bool BloquesSueltanObjetos = false;
         public int RadioSpawnProtegido = 20;
         // Ladrillos de mazmorra, ladrillo Lihzahrd y minerales de hardmode.
@@ -68,8 +68,8 @@ namespace Hakaishin
         // Límites duros: ningún JSON puede convertir el plugin en una ametralladora.
         public void Normalizar()
         {
-            IntervaloHakaiTicks = Math.Clamp(IntervaloHakaiTicks, 15, 30);
-            CooldownHakaiTicks = Math.Max(CooldownHakaiTicks, 60);
+            IntervaloHakaiTicks = Math.Clamp(IntervaloHakaiTicks, 5, 10);
+            CooldownHakaiTicks = Math.Clamp(CooldownHakaiTicks, 30, 150);
             CosteHakai = Math.Max(CosteHakai, 5f);
             CooldownEsferasTicks = Math.Max(CooldownEsferasTicks, 30);
             CosteEsferas = Math.Max(CosteEsferas, 3f);
@@ -91,7 +91,7 @@ namespace Hakaishin
             BloquesProtegidos ??= new List<int>();
             PorcentajeVidaJefe = Math.Clamp(PorcentajeVidaJefe, 1f, 100f);
             DanoExplosionPvP = Math.Clamp(DanoExplosionPvP, 0, 30000);
-            RadioBloques = Math.Clamp(RadioBloques, 1, 10);
+            RadioBloques = Math.Clamp(RadioBloques, 1, 2);
             RadioSpawnProtegido = Math.Max(RadioSpawnProtegido, 0);
         }
     }
@@ -120,7 +120,7 @@ namespace Hakaishin
 
         private static string RutaConfig => Path.Combine(TShock.SavePath, "Hakaishin.json");
 
-        private readonly Dictionary<int, Estado> _estados = new Dictionary<int, Estado>();
+        private readonly Dictionary<string, Estado> _estados = new Dictionary<string, Estado>(StringComparer.OrdinalIgnoreCase);
         private Config _cfg = new Config();
         private Command _comando;
         private long _tick;
@@ -148,7 +148,7 @@ namespace Hakaishin
             _comando = new Command(Permiso, Comando, "hakaishin")
             {
                 AllowServer = false,
-                HelpText = "/hakaishin [on|off|pause|resume]"
+                HelpText = "/hakaishin [on|off|pause|resume] <nombre de personaje>"
             };
             Commands.ChatCommands.Add(_comando);
         }
@@ -200,61 +200,81 @@ namespace Hakaishin
 
         private void Comando(CommandArgs args)
         {
-            TSPlayer p = args.Player;
+            TSPlayer ejecutor = args.Player;
             string accion = args.Parameters.Count > 0 ? args.Parameters[0].ToLowerInvariant() : "";
 
-            // Si el hueco lo ocupa otro personaje, el estado viejo no vale.
-            if (_estados.TryGetValue(p.Index, out Estado e) && e.Identidad != Identidad(p))
+            if (accion == "")
             {
-                _estados.Remove(p.Index);
-                e = null;
+                string propia = Identidad(ejecutor);
+                if (!_estados.TryGetValue(propia, out Estado propio) || !propio.Activo)
+                {
+                    ejecutor.SendInfoMessage("Tu modo Hakaishin está apagado.");
+                    return;
+                }
+                string modoPropio = propio.Pausado ? "pausado" : "activo";
+                ejecutor.SendInfoMessage($"Tu modo Hakaishin está {modoPropio} | Energía: {(int)propio.Energia}/{(int)_cfg.EnergiaMaxima}");
+                ejecutor.SendInfoMessage($"Hakai: {Falta(propio.HakaiListo)} | Esferas: {Falta(propio.EsferasListas)} | Aura: {Falta(propio.AuraLista)} | Defensa: {Falta(propio.DefensaLista)}");
+                return;
             }
+
+            if (args.Parameters.Count < 2)
+            {
+                ejecutor.SendErrorMessage("Indica el personaje objetivo. Uso: /hakaishin [on|off|pause|resume] <nombre>");
+                return;
+            }
+
+            string nombre = string.Join(" ", args.Parameters.Skip(1));
+            TSPlayer objetivo = TShock.Players.FirstOrDefault(x =>
+                x != null && x.Active && x.ConnectionAlive && x.TPlayer != null &&
+                string.Equals(x.Name, nombre, StringComparison.OrdinalIgnoreCase));
+
+            if (objetivo == null)
+            {
+                ejecutor.SendErrorMessage($"No se encontró un jugador conectado llamado '{nombre}'.");
+                return;
+            }
+
+            string identidad = Identidad(objetivo);
+            _estados.TryGetValue(identidad, out Estado e);
 
             switch (accion)
             {
                 case "on":
-                    if (p.Dead || p.TPlayer.dead) { p.SendErrorMessage("No puedes activarlo estando muerto."); return; }
                     if (e == null)
                     {
                         e = new Estado
                         {
-                            Identidad = Identidad(p),
+                            Identidad = identidad,
                             Energia = _cfg.EnergiaInicial,
-                            AuraLista = _tick + p.Index
+                            AuraLista = _tick + objetivo.Index
                         };
-                        _estados[p.Index] = e;
+                        _estados[identidad] = e;
                     }
-                    // off/on conserva energía y cooldowns: no sirve para reiniciarlos.
+                    // La autorización pertenece al operador que concede el modo.
+                    // Se conserva aunque el objetivo no tenga el permiso o el operador use /sudo.
                     e.Activo = true;
                     e.Pausado = false;
-                    // TShock /sudo concede SuperAdmin solo durante este comando.
-                    // Capturamos la autorización ahora; no debe comprobarse de nuevo por tick.
-                    e.AutorizadoAlActivar = p.HasPermission(Permiso);
-                    p.SendSuccessMessage("Modo Hakaishin activado.");
+                    e.AutorizadoAlActivar = ejecutor.HasPermission(Permiso);
+                    ejecutor.SendSuccessMessage($"Modo Hakaishin concedido a {objetivo.Name}.");
+                    objetivo.SendSuccessMessage("Has recibido el modo Hakaishin.");
                     break;
 
                 case "off":
                     if (e != null) e.Activo = false;
-                    p.SendInfoMessage("Modo Hakaishin desactivado.");
+                    ejecutor.SendInfoMessage($"Modo Hakaishin desactivado para {objetivo.Name}.");
+                    objetivo.SendInfoMessage("Tu modo Hakaishin ha sido desactivado por un administrador.");
                     break;
 
                 case "pause":
                 case "resume":
-                    if (e == null || !e.Activo) { p.SendErrorMessage("Primero usa /hakaishin on."); return; }
+                    if (e == null || !e.Activo) { ejecutor.SendErrorMessage($"'{objetivo.Name}' no tiene el modo Hakaishin activo."); return; }
                     e.Pausado = accion == "pause";
-                    p.SendInfoMessage(e.Pausado ? "Automatización pausada." : "Automatización reanudada.");
-                    break;
-
-                case "":
-                    if (e == null) { p.SendInfoMessage("Modo: apagado. Usa /hakaishin on."); return; }
-                    string modo = !e.Activo ? "apagado" : e.Pausado ? "pausado" : "activo";
-                    p.SendInfoMessage($"Modo: {modo} | Energía: {(int)e.Energia}/{(int)_cfg.EnergiaMaxima}");
-                    p.SendInfoMessage($"Hakai: {Falta(e.HakaiListo)} | Esferas: {Falta(e.EsferasListas)} | " +
-                                      $"Aura: {Falta(e.AuraLista)} | Defensa: {Falta(e.DefensaLista)}");
+                    ejecutor.SendInfoMessage(e.Pausado ? $"Hakaishin pausado para {objetivo.Name}." : $"Hakaishin reanudado para {objetivo.Name}.");
+                    objetivo.SendInfoMessage(e.Pausado ? "Tus habilidades Hakaishin están pausadas." : "Tus habilidades Hakaishin se han reanudado.");
                     break;
 
                 default:
-                    p.SendErrorMessage("Uso: /hakaishin [on|off|pause|resume]");
+                    ejecutor.SendErrorMessage("Uso: /hakaishin [on|off|pause|resume] <nombre de personaje>");
                     break;
             }
         }
@@ -268,39 +288,26 @@ namespace Hakaishin
             _tick++;
             if (_estados.Count == 0) return;
 
-            foreach (int indice in _estados.Keys.ToArray())
+            foreach (var par in _estados.ToArray())
             {
-                if (!_estados.TryGetValue(indice, out Estado e)) continue;
-                TSPlayer p = TShock.Players[indice];
+                Estado e = par.Value;
+                // Se busca por identidad, no por índice de conexión: el estado sobrevive
+                // a la muerte, desconexión y reconexión del mismo personaje.
+                TSPlayer p = TShock.Players.FirstOrDefault(x =>
+                    x != null && x.Active && x.ConnectionAlive && x.TPlayer != null &&
+                    string.Equals(Identidad(x), par.Key, StringComparison.OrdinalIgnoreCase));
 
-                if (p == null || !p.Active || !p.ConnectionAlive || p.TPlayer == null || Identidad(p) != e.Identidad)
-                {
-                    _estados.Remove(indice);
-                    continue;
-                }
-
-                if (p.Dead || p.TPlayer.dead)
-                {
-                    if (_cfg.ConservarModoAlMorir)
-                    {
-                        e.Energia = _cfg.EnergiaInicial;
-                    }
-                    else
-                    {
-                        _estados.Remove(indice);
-                        p.SendInfoMessage("Has muerto: modo Hakaishin desactivado.");
-                    }
-                    continue;
-                }
-
+                if (p == null) continue;
+                if (p.Dead || p.TPlayer.dead) continue;
                 if (!e.Activo) continue;
+
                 e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorSegundo / 60f);
                 if (e.Pausado || !e.AutorizadoAlActivar) continue;
 
                 try
                 {
                     // El índice desfasa a los jugadores para no hacer todo en el mismo tick.
-                    long fase = _tick + indice;
+                    long fase = _tick + p.Index;
                     if (fase % 10 == 0)
                     {
                         IntentarDefensa(p, e);
@@ -398,7 +405,6 @@ namespace Hakaishin
 
         private void Explosion(TSPlayer p, Vector2 pos, TSPlayer yaGolpeado)
         {
-            EfectoTNT(pos);
             Particulas(ParticleOrchestraType.BlackLightningHit, pos);
             for (int i = 0; i < 8; i++)
             {
@@ -411,7 +417,7 @@ namespace Hakaishin
 
             // RivalValido excluye al dueño: la explosión nunca le hace daño.
             if (_cfg.DanoExplosionPvP == 0) return;
-            float radio = _cfg.RadioBloques * 16f + 32f;
+            float radio = _cfg.RadioBloques * 8f;
             foreach (TSPlayer otro in TShock.Players)
                 if (RivalValido(p, otro) && otro != yaGolpeado && Vector2.Distance(pos, otro.TPlayer.Center) <= radio)
                     otro.DamagePlayer(_cfg.DanoExplosionPvP);
@@ -553,9 +559,10 @@ namespace Hakaishin
         // PvP: aquí el servidor sí puede bloquear el golpe antes de que llegue a la víctima.
         private void AlRecibirDano(object sender, GetDataHandlers.PlayerDamageEventArgs args)
         {
-            if (args.Handled || !args.PVP || !_estados.TryGetValue(args.ID, out Estado e)) return;
-
+            if (args.Handled || !args.PVP) return;
             TSPlayer victima = TShock.Players[args.ID];
+            if (victima == null || !_estados.TryGetValue(Identidad(victima), out Estado e)) return;
+
             TSPlayer atacante = args.Player;
             if (victima == null || atacante == null || atacante.Index == victima.Index) return;
             if (Identidad(victima) != e.Identidad || !e.AutorizadoAlActivar) return;
@@ -571,13 +578,15 @@ namespace Hakaishin
 
         // ---------- Eventos ----------
 
-        private void AlSalir(LeaveEventArgs args) => _estados.Remove(args.Who);
+        private void AlSalir(LeaveEventArgs args) { /* El modo persiste hasta /hakaishin off <nombre>. */ }
 
         private void AlMorirNpc(NpcKilledEventArgs args)
         {
             NPC npc = args.npc;
             if (npc == null || npc.friendly || npc.CountsAsACritter) return;
-            if (_estados.TryGetValue(npc.lastInteraction, out Estado e) && e.Activo)
+            if (npc.lastInteraction < 0 || npc.lastInteraction >= TShock.Players.Length) return;
+            TSPlayer jugador = TShock.Players[npc.lastInteraction];
+            if (jugador != null && _estados.TryGetValue(Identidad(jugador), out Estado e) && e.Activo)
                 e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorBaja);
         }
 
