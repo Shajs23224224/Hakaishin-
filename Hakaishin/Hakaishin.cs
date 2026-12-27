@@ -429,7 +429,7 @@ namespace Hakaishin
 
             Explosion(p, pos, contraJugador ? rival : null);
             TextoFlotante("HAKAI", new Color(190, 60, 255), pos);
-            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, coste {coste:0.##}{(descuentoExtra ? \" (50% adicional)\" : \"\")}, energía {(int)e.Energia}");
+            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, coste {coste:0.##}{(descuentoExtra ? " (50% adicional)" : "")}, energía {(int)e.Energia}");
         }
 
         // Un jefe con varias partes cuenta como un solo enemigo.
