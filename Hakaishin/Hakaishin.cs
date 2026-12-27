@@ -101,6 +101,9 @@ namespace Hakaishin
         public string Identidad;
         public bool Activo = true;
         public bool Pausado;
+        // El permiso se valida al ejecutar /hakaishin on. Esto permite que /sudo
+        // funcione aunque TShock retire su grupo temporal al terminar el comando.
+        public bool AutorizadoAlActivar;
         public float Energia;
         public long HakaiListo, EsferasListas, AuraLista, DefensaLista;
     }
@@ -224,6 +227,9 @@ namespace Hakaishin
                     // off/on conserva energía y cooldowns: no sirve para reiniciarlos.
                     e.Activo = true;
                     e.Pausado = false;
+                    // TShock /sudo concede SuperAdmin solo durante este comando.
+                    // Capturamos la autorización ahora; no debe comprobarse de nuevo por tick.
+                    e.AutorizadoAlActivar = p.HasPermission(Permiso);
                     p.SendSuccessMessage("Modo Hakaishin activado.");
                     break;
 
@@ -289,7 +295,7 @@ namespace Hakaishin
 
                 if (!e.Activo) continue;
                 e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorSegundo / 60f);
-                if (e.Pausado || !p.HasPermission(Permiso)) continue;
+                if (e.Pausado || !e.AutorizadoAlActivar) continue;
 
                 try
                 {
