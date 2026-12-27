@@ -512,13 +512,13 @@ namespace Hakaishin
         // PvE: el daño lo calcula el cliente, así que Shadow Dodge se da ANTES del golpe.
         private void IntentarDefensa(TSPlayer p, Estado e)
         {
-            if (!DefensaDisponible(e) || p.TPlayer.buffType.Contains(BuffID.HolyProtection)) return;
+            if (!DefensaDisponible(e) || p.TPlayer.buffType.Contains(BuffID.ShadowDodge)) return;
             Vector2 origen = p.TPlayer.Center;
             if (!HayAmenaza(origen, out NPC cercano) && RivalMasCercano(p, origen, _cfg.RadioAmenaza, out _) == null) return;
 
             Gastar(e, _cfg.CosteDefensa);
             e.DefensaLista = _tick + _cfg.CooldownDefensaTicks;
-            p.SetBuff(BuffID.HolyProtection, _cfg.DuracionShadowDodgeTicks);
+            p.SetBuff(BuffID.ShadowDodge, _cfg.DuracionShadowDodgeTicks);
 
             if (cercano != null && EsEnemigoValido(cercano) && !ZonaProtegida(cercano.Center))
             {
