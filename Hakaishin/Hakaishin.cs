@@ -1,0 +1,665 @@
+// Hakaishin - plugin para TShock 6.2.1 (Terraria 1.4.5.8)
+// Todo corre en GameUpdate (hilo principal): no hay temporizadores ni hilos que puedan duplicarse.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Newtonsoft.Json;
+using Terraria;
+using Terraria.GameContent.Drawing;
+using Terraria.ID;
+using Terraria.Localization;
+using TerrariaApi.Server;
+using TShockAPI;
+using TShockAPI.Hooks;
+
+namespace Hakaishin
+{
+    public class Config
+    {
+        // Distancias en píxeles (16 px = 1 bloque). Tiempos en ticks (60 = 1 s).
+        public int IntervaloHakaiTicks = 20;
+        public float RadioHakai = 640f;
+        public int CooldownHakaiTicks = 300;
+        public float CosteHakai = 35f;
+        public bool ProtegerJefes = false;
+        public float PorcentajeVidaJefe = 100f; // 100 = el Hakai destruye al jefe de un golpe
+        public bool BorrarSinBotin = false;     // no se aplica a jefes
+        public bool PvPHabilitado = true;
+        public int DanoPvP = 150;
+        public int DanoExplosionPvP = 100;
+        public bool BloquearEnCualquierRegion = false;
+        public List<string> RegionesProtegidas = new List<string>();
+        public List<int> NpcProtegidos = new List<int>();
+        public List<string> JugadoresInmunes = new List<string>();
+
+        public bool DestruirBloques = true;
+        public int RadioBloques = 5;
+        public bool BloquesSueltanObjetos = false;
+        public int RadioSpawnProtegido = 20;
+        // Ladrillos de mazmorra, ladrillo Lihzahrd y minerales de hardmode.
+        public List<int> BloquesProtegidos = new List<int> { 41, 43, 44, 107, 108, 111, 211, 221, 222, 223, 226 };
+
+        public float EnergiaMaxima = 100f;
+        public float EnergiaInicial = 50f;
+        public float EnergiaPorSegundo = 3f;
+        public float EnergiaPorHabilidad = 2f;
+        public float EnergiaPorBaja = 8f;
+
+        public int CooldownEsferasTicks = 180;
+        public float CosteEsferas = 10f;
+        public int ProyectilEsfera = 634; // Nebula Blaze (rosa/morado)
+        public int DanoEsfera = 80;
+        public float VelocidadEsfera = 12f;
+        public float RadioEsferas = 640f;
+        public bool EsferasSinObjetivo = false;
+
+        public int IntervaloAuraTicks = 45;
+        public bool AuraConLuz = true;
+
+        public int CooldownDefensaTicks = 900;
+        public float CosteDefensa = 20f;
+        public int DuracionShadowDodgeTicks = 600;
+        public float RadioAmenaza = 128f;
+
+        public bool ConservarModoAlMorir = false;
+
+        // Límites duros: ningún JSON puede convertir el plugin en una ametralladora.
+        public void Normalizar()
+        {
+            IntervaloHakaiTicks = Math.Clamp(IntervaloHakaiTicks, 15, 30);
+            CooldownHakaiTicks = Math.Max(CooldownHakaiTicks, 60);
+            CosteHakai = Math.Max(CosteHakai, 5f);
+            CooldownEsferasTicks = Math.Max(CooldownEsferasTicks, 30);
+            CosteEsferas = Math.Max(CosteEsferas, 3f);
+            IntervaloAuraTicks = Math.Max(IntervaloAuraTicks, 30);
+            CooldownDefensaTicks = Math.Max(CooldownDefensaTicks, 180);
+            CosteDefensa = Math.Max(CosteDefensa, 3f);
+            DuracionShadowDodgeTicks = Math.Clamp(DuracionShadowDodgeTicks, 60, 1800);
+            EnergiaMaxima = Math.Max(EnergiaMaxima, 1f);
+            EnergiaInicial = Math.Clamp(EnergiaInicial, 0f, EnergiaMaxima);
+            EnergiaPorSegundo = Math.Max(EnergiaPorSegundo, 0f);
+            EnergiaPorHabilidad = Math.Max(EnergiaPorHabilidad, 0f);
+            EnergiaPorBaja = Math.Max(EnergiaPorBaja, 0f);
+            DanoEsfera = Math.Clamp(DanoEsfera, 1, 1000);
+            DanoPvP = Math.Clamp(DanoPvP, 1, 30000);
+            if (ProyectilEsfera <= 0 || ProyectilEsfera >= ProjectileID.Count) ProyectilEsfera = 634;
+            RegionesProtegidas ??= new List<string>();
+            NpcProtegidos ??= new List<int>();
+            JugadoresInmunes ??= new List<string>();
+            BloquesProtegidos ??= new List<int>();
+            PorcentajeVidaJefe = Math.Clamp(PorcentajeVidaJefe, 1f, 100f);
+            DanoExplosionPvP = Math.Clamp(DanoExplosionPvP, 0, 30000);
+            RadioBloques = Math.Clamp(RadioBloques, 1, 10);
+            RadioSpawnProtegido = Math.Max(RadioSpawnProtegido, 0);
+        }
+    }
+
+    internal class Estado
+    {
+        public string Identidad;
+        public bool Activo = true;
+        public bool Pausado;
+        public float Energia;
+        public long HakaiListo, EsferasListas, AuraLista, DefensaLista;
+    }
+
+    [ApiVersion(2, 1)]
+    public class HakaishinPlugin : TerrariaPlugin
+    {
+        private const string Permiso = "hakaishin.use";
+
+        public override string Name => "Hakaishin";
+        public override Version Version => new Version(1, 1, 0);
+        public override string Author => "Yamasha";
+        public override string Description => "Modo Hakaishin con habilidades automáticas";
+
+        private static string RutaConfig => Path.Combine(TShock.SavePath, "Hakaishin.json");
+
+        private readonly Dictionary<int, Estado> _estados = new Dictionary<int, Estado>();
+        private Config _cfg = new Config();
+        private Command _comando;
+        private long _tick;
+
+        // Jefes y partes de jefe que no siempre llevan la marca npc.boss.
+        private static readonly HashSet<int> PartesDeJefe = new HashSet<int>
+        {
+            13, 14, 15, 36, 68, 113, 114, 115, 116, 128, 129, 130, 131, 246, 247, 248, 249,
+            263, 264, 267, 325, 327, 328, 344, 345, 346, 392, 393, 394, 395, 396, 397, 398,
+            400, 422, 440, 454, 455, 456, 457, 458, 459, 491, 492, 493, 507, 517, 548, 549,
+            551, 564, 565, 576, 577, 618
+        };
+
+        public HakaishinPlugin(Main game) : base(game) { }
+
+        public override void Initialize()
+        {
+            CargarConfig();
+            ServerApi.Hooks.GameUpdate.Register(this, AlActualizar);
+            ServerApi.Hooks.ServerLeave.Register(this, AlSalir);
+            ServerApi.Hooks.NpcKilled.Register(this, AlMorirNpc);
+            GetDataHandlers.PlayerDamage.Register(AlRecibirDano);
+            GeneralHooks.ReloadEvent += AlRecargar;
+
+            _comando = new Command(Permiso, Comando, "hakaishin")
+            {
+                AllowServer = false,
+                HelpText = "/hakaishin [on|off|pause|resume]"
+            };
+            Commands.ChatCommands.Add(_comando);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                ServerApi.Hooks.GameUpdate.Deregister(this, AlActualizar);
+                ServerApi.Hooks.ServerLeave.Deregister(this, AlSalir);
+                ServerApi.Hooks.NpcKilled.Deregister(this, AlMorirNpc);
+                GetDataHandlers.PlayerDamage.UnRegister(AlRecibirDano);
+                GeneralHooks.ReloadEvent -= AlRecargar;
+                Commands.ChatCommands.Remove(_comando);
+                _estados.Clear();
+            }
+            base.Dispose(disposing);
+        }
+
+        // ---------- Configuración ----------
+
+        private bool CargarConfig()
+        {
+            try
+            {
+                if (!File.Exists(RutaConfig))
+                    File.WriteAllText(RutaConfig, JsonConvert.SerializeObject(new Config(), Formatting.Indented));
+
+                var ajustes = new JsonSerializerSettings { ObjectCreationHandling = ObjectCreationHandling.Replace };
+                var nueva = JsonConvert.DeserializeObject<Config>(File.ReadAllText(RutaConfig), ajustes) ?? new Config();
+                nueva.Normalizar();
+                _cfg = nueva;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                TShock.Log.ConsoleError($"[Hakaishin] Config no válida, se mantiene la anterior: {ex.Message}");
+                return false;
+            }
+        }
+
+        private void AlRecargar(ReloadEventArgs e)
+        {
+            if (CargarConfig()) e.Player?.SendSuccessMessage("[Hakaishin] Configuración recargada.");
+            else e.Player?.SendErrorMessage("[Hakaishin] Error en Hakaishin.json (ver consola).");
+        }
+
+        // ---------- Comando ----------
+
+        private void Comando(CommandArgs args)
+        {
+            TSPlayer p = args.Player;
+            string accion = args.Parameters.Count > 0 ? args.Parameters[0].ToLowerInvariant() : "";
+
+            // Si el hueco lo ocupa otro personaje, el estado viejo no vale.
+            if (_estados.TryGetValue(p.Index, out Estado e) && e.Identidad != Identidad(p))
+            {
+                _estados.Remove(p.Index);
+                e = null;
+            }
+
+            switch (accion)
+            {
+                case "on":
+                    if (p.Dead || p.TPlayer.dead) { p.SendErrorMessage("No puedes activarlo estando muerto."); return; }
+                    if (e == null)
+                    {
+                        e = new Estado
+                        {
+                            Identidad = Identidad(p),
+                            Energia = _cfg.EnergiaInicial,
+                            AuraLista = _tick + p.Index
+                        };
+                        _estados[p.Index] = e;
+                    }
+                    // off/on conserva energía y cooldowns: no sirve para reiniciarlos.
+                    e.Activo = true;
+                    e.Pausado = false;
+                    p.SendSuccessMessage("Modo Hakaishin activado.");
+                    break;
+
+                case "off":
+                    if (e != null) e.Activo = false;
+                    p.SendInfoMessage("Modo Hakaishin desactivado.");
+                    break;
+
+                case "pause":
+                case "resume":
+                    if (e == null || !e.Activo) { p.SendErrorMessage("Primero usa /hakaishin on."); return; }
+                    e.Pausado = accion == "pause";
+                    p.SendInfoMessage(e.Pausado ? "Automatización pausada." : "Automatización reanudada.");
+                    break;
+
+                case "":
+                    if (e == null) { p.SendInfoMessage("Modo: apagado. Usa /hakaishin on."); return; }
+                    string modo = !e.Activo ? "apagado" : e.Pausado ? "pausado" : "activo";
+                    p.SendInfoMessage($"Modo: {modo} | Energía: {(int)e.Energia}/{(int)_cfg.EnergiaMaxima}");
+                    p.SendInfoMessage($"Hakai: {Falta(e.HakaiListo)} | Esferas: {Falta(e.EsferasListas)} | " +
+                                      $"Aura: {Falta(e.AuraLista)} | Defensa: {Falta(e.DefensaLista)}");
+                    break;
+
+                default:
+                    p.SendErrorMessage("Uso: /hakaishin [on|off|pause|resume]");
+                    break;
+            }
+        }
+
+        private string Falta(long listo) => listo <= _tick ? "listo" : $"{(listo - _tick) / 60f:0.0}s";
+
+        // ---------- Ciclo principal ----------
+
+        private void AlActualizar(EventArgs args)
+        {
+            _tick++;
+            if (_estados.Count == 0) return;
+
+            foreach (int indice in _estados.Keys.ToArray())
+            {
+                if (!_estados.TryGetValue(indice, out Estado e)) continue;
+                TSPlayer p = TShock.Players[indice];
+
+                if (p == null || !p.Active || !p.ConnectionAlive || p.TPlayer == null || Identidad(p) != e.Identidad)
+                {
+                    _estados.Remove(indice);
+                    continue;
+                }
+
+                if (p.Dead || p.TPlayer.dead)
+                {
+                    if (_cfg.ConservarModoAlMorir)
+                    {
+                        e.Energia = _cfg.EnergiaInicial;
+                    }
+                    else
+                    {
+                        _estados.Remove(indice);
+                        p.SendInfoMessage("Has muerto: modo Hakaishin desactivado.");
+                    }
+                    continue;
+                }
+
+                if (!e.Activo) continue;
+                e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorSegundo / 60f);
+                if (e.Pausado || !p.HasPermission(Permiso)) continue;
+
+                try
+                {
+                    // El índice desfasa a los jugadores para no hacer todo en el mismo tick.
+                    long fase = _tick + indice;
+                    if (fase % 10 == 0)
+                    {
+                        IntentarDefensa(p, e);
+                        IntentarEsferas(p, e);
+                    }
+                    if (fase % _cfg.IntervaloHakaiTicks == 0)
+                        IntentarHakai(p, e);
+                    if (_tick >= e.AuraLista)
+                        Aura(p, e);
+                }
+                catch (Exception ex)
+                {
+                    e.Pausado = true;
+                    TShock.Log.ConsoleError($"[Hakaishin] Error con {p.Name}, automatización pausada: {ex}");
+                }
+            }
+        }
+
+        // ---------- Hakai: un solo objetivo ----------
+
+        private void IntentarHakai(TSPlayer p, Estado e)
+        {
+            if (_tick < e.HakaiListo || e.Energia < _cfg.CosteHakai) return;
+            Vector2 origen = p.TPlayer.Center;
+            if (ZonaProtegida(origen)) return;
+
+            NPC npc = NpcMasCercano(origen, _cfg.RadioHakai, out float distNpc);
+            TSPlayer rival = RivalMasCercano(p, origen, _cfg.RadioHakai, out float distRival);
+            if (npc == null && rival == null) return;
+
+            // Cobrar antes de actuar.
+            Gastar(e, _cfg.CosteHakai);
+            e.HakaiListo = _tick + _cfg.CooldownHakaiTicks;
+
+            bool contraJugador = rival != null && distRival < distNpc;
+            Vector2 pos = contraJugador ? rival.TPlayer.Center : npc.Center;
+            string nombre = contraJugador ? rival.Name : npc.FullName;
+            float distancia = contraJugador ? distRival : distNpc;
+
+            if (contraJugador) rival.DamagePlayer(_cfg.DanoPvP);
+            else Destruir(npc, p, e);
+
+            Explosion(p, pos, contraJugador ? rival : null);
+            TextoFlotante("HAKAI", new Color(190, 60, 255), pos);
+            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, energía {(int)e.Energia}");
+        }
+
+        // Un jefe con varias partes cuenta como un solo enemigo.
+        private static List<NPC> Partes(NPC npc)
+        {
+            if (npc.type >= 13 && npc.type <= 15) return Activos(13, 14, 15); // Devorador de mundos
+            if (npc.type == 266 || npc.type == 267)                           // Cerebro: primero los esbirros
+                return Activos(267).Concat(Activos(266)).ToList();
+            int raiz = npc.realLife;                                          // partes con vida compartida
+            return new List<NPC> { raiz >= 0 && raiz < Main.maxNPCs ? Main.npc[raiz] : npc };
+        }
+
+        private static List<NPC> Activos(params int[] tipos) =>
+            Main.npc.Take(Main.maxNPCs).Where(n => n.active && tipos.Contains(n.type)).ToList();
+
+        private void Destruir(NPC objetivo, TSPlayer p, Estado e)
+        {
+            bool jefe = EsJefe(objetivo);
+            foreach (NPC npc in Partes(objetivo))
+            {
+                if (!npc.active) continue;
+                npc.playerInteraction[p.Index] = true; // botín y bolsa de tesoro
+                npc.lastInteraction = p.Index;
+
+                if (_cfg.BorrarSinBotin && !jefe)
+                {
+                    npc.active = false;
+                    npc.type = 0;
+                    NetMessage.SendData(23, -1, -1, NetworkText.Empty, npc.whoAmI); // 23 = NpcUpdate
+                    e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorBaja);
+                    continue;
+                }
+
+                int pendiente = jefe && _cfg.PorcentajeVidaJefe < 100f
+                    ? (int)(npc.lifeMax * _cfg.PorcentajeVidaJefe / 100f)
+                    : int.MaxValue;
+
+                // Varios golpes: un jefe puede tener más vida de la que cabe en uno.
+                for (int i = 0; i < 200 && pendiente > 0 && npc.active && npc.life > 0; i++)
+                {
+                    int golpe = Math.Min(pendiente, 30000);
+                    TSPlayer.Server.StrikeNPC(npc.whoAmI, Math.Min(golpe + npc.defense, 30000), 0f, 0);
+                    if (pendiente != int.MaxValue) pendiente -= golpe;
+                    if (npc.dontTakeDamage) break; // cambio de fase (p. ej. Moon Lord)
+                }
+            }
+        }
+
+        // ---------- Explosión del Hakai ----------
+
+        private void Explosion(TSPlayer p, Vector2 pos, TSPlayer yaGolpeado)
+        {
+            EfectoTNT(pos);
+            Particulas(ParticleOrchestraType.BlackLightningHit, pos);
+            for (int i = 0; i < 8; i++)
+            {
+                double a = i * Math.PI / 4;
+                var borde = new Vector2((float)Math.Cos(a), (float)Math.Sin(a)) * (_cfg.RadioBloques * 12f);
+                Particulas(ParticleOrchestraType.BlackLightningHit, pos + borde);
+            }
+
+            if (_cfg.DestruirBloques) RomperBloques(p, pos);
+
+            // RivalValido excluye al dueño: la explosión nunca le hace daño.
+            if (_cfg.DanoExplosionPvP == 0) return;
+            float radio = _cfg.RadioBloques * 16f + 32f;
+            foreach (TSPlayer otro in TShock.Players)
+                if (RivalValido(p, otro) && otro != yaGolpeado && Vector2.Distance(pos, otro.TPlayer.Center) <= radio)
+                    otro.DamagePlayer(_cfg.DanoExplosionPvP);
+        }
+
+        // Dinamita cuyo dueño es el servidor: se ve y se oye, pero ningún cliente calcula daño ni rompe bloques.
+        private static void EfectoTNT(Vector2 pos)
+        {
+            int id = Projectile.NewProjectile(Projectile.GetNoneSource(), pos.X, pos.Y, 0f, 0f,
+                                              ProjectileID.Dynamite, 0, 0f, Main.myPlayer);
+            if (id < 0 || id >= Main.maxProjectiles) return;
+            Projectile pr = Main.projectile[id];
+            NetMessage.SendData(27, -1, -1, NetworkText.Empty, id);                    // crear
+            pr.active = false;                                                         // el servidor no la simula
+            NetMessage.SendData(29, -1, -1, NetworkText.Empty, pr.identity, pr.owner); // detonar en los clientes
+        }
+
+        private void RomperBloques(TSPlayer p, Vector2 pos)
+        {
+            int cx = (int)(pos.X / 16f), cy = (int)(pos.Y / 16f), r = _cfg.RadioBloques;
+            int px = (int)(p.TPlayer.Center.X / 16f);
+            int pies = (int)((p.TPlayer.position.Y + p.TPlayer.height) / 16f);
+            bool cambio = false;
+
+            for (int x = cx - r; x <= cx + r; x++)
+            for (int y = cy - r; y <= cy + r; y++)
+            {
+                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r || !WorldGen.InWorld(x, y, 15)) continue;
+                var tile = Main.tile[x, y];
+                if (tile == null || !tile.active()) continue;
+                // Se conserva el suelo bajo tus pies para que no caigas.
+                if (Math.Abs(x - px) <= 2 && y >= pies && y <= pies + 2) continue;
+                if (!SePuedeRomper(p, x, y, tile.type)) continue;
+                WorldGen.KillTile(x, y, false, false, !_cfg.BloquesSueltanObjetos);
+                cambio = true;
+            }
+
+            if (cambio) NetMessage.SendTileSquare(-1, cx - r - 2, cy - r - 2, 2 * r + 5, 2 * r + 5);
+        }
+
+        private bool SePuedeRomper(TSPlayer p, int x, int y, int tipo)
+        {
+            if (_cfg.BloquesProtegidos.Contains(tipo)) return false;
+            // Fuera muebles, cofres y altares; antorchas (4), árboles (5) y plataformas (19) sí.
+            if (Main.tileFrameImportant[tipo] && tipo != 4 && tipo != 5 && tipo != 19) return false;
+            int s = _cfg.RadioSpawnProtegido;
+            if (Math.Abs(x - Main.spawnTileX) <= s && Math.Abs(y - Main.spawnTileY) <= s) return false;
+            if (TShock.Regions.InAreaRegion(x, y).Any() || !p.HasBuildPermission(x, y, false)) return false;
+            return WorldGen.CanKillTile(x, y);
+        }
+
+        // ---------- Esferas de destrucción ----------
+
+        private void IntentarEsferas(TSPlayer p, Estado e)
+        {
+            if (_tick < e.EsferasListas || e.Energia < _cfg.CosteEsferas) return;
+            Vector2 origen = p.TPlayer.Center;
+            if (ZonaProtegida(origen)) return;
+
+            NPC npc = NpcMasCercano(origen, _cfg.RadioEsferas, out float distNpc);
+            TSPlayer rival = RivalMasCercano(p, origen, _cfg.RadioEsferas, out float distRival);
+            if (npc == null && rival == null && !_cfg.EsferasSinObjetivo) return;
+
+            Vector2 dir = new Vector2(p.TPlayer.direction, 0);
+            string nombre = "frente";
+            if (rival != null && distRival < distNpc) { dir = rival.TPlayer.Center - origen; nombre = rival.Name; }
+            else if (npc != null) { dir = npc.Center - origen; nombre = npc.FullName; }
+            if (dir == Vector2.Zero) dir = new Vector2(1, 0);
+            dir.Normalize();
+            dir *= _cfg.VelocidadEsfera;
+
+            int id = Projectile.NewProjectile(Projectile.GetNoneSource(), origen.X, origen.Y, dir.X, dir.Y,
+                                              _cfg.ProyectilEsfera, _cfg.DanoEsfera, 4f, p.Index);
+            if (id < 0 || id >= Main.maxProjectiles) return;
+            NetMessage.SendData(27, -1, -1, NetworkText.Empty, id); // 27 = ProjectileNew
+
+            Gastar(e, _cfg.CosteEsferas);
+            e.EsferasListas = _tick + _cfg.CooldownEsferasTicks;
+            TShock.Log.Info($"[Hakaishin] Esfera: {p.Name} -> {nombre}, energía {(int)e.Energia}");
+        }
+
+        // ---------- Aura ----------
+
+        private void Aura(TSPlayer p, Estado e)
+        {
+            e.AuraLista = _tick + _cfg.IntervaloAuraTicks;
+            for (int dx = -24; dx <= 24; dx += 24)
+                Particulas(ParticleOrchestraType.BlackLightningSmall, p.TPlayer.Center + new Vector2(dx, 0));
+            // El servidor no puede emitir luz: se usa el buff Shine.
+            if (_cfg.AuraConLuz) p.SetBuff(BuffID.Shine, _cfg.IntervaloAuraTicks + 120);
+        }
+
+        // ---------- Defensa ----------
+
+        private bool DefensaDisponible(Estado e) =>
+            e.Activo && !e.Pausado && _tick >= e.DefensaLista && e.Energia >= _cfg.CosteDefensa;
+
+        // PvE: el daño lo calcula el cliente, así que Shadow Dodge se da ANTES del golpe.
+        private void IntentarDefensa(TSPlayer p, Estado e)
+        {
+            if (!DefensaDisponible(e) || p.TPlayer.buffType.Contains(BuffID.ShadowDodge)) return;
+            Vector2 origen = p.TPlayer.Center;
+            if (!HayAmenaza(origen, out NPC cercano) && RivalMasCercano(p, origen, _cfg.RadioAmenaza, out _) == null) return;
+
+            Gastar(e, _cfg.CosteDefensa);
+            e.DefensaLista = _tick + _cfg.CooldownDefensaTicks;
+            p.SetBuff(BuffID.ShadowDodge, _cfg.DuracionShadowDodgeTicks);
+
+            if (cercano != null && EsEnemigoValido(cercano) && !ZonaProtegida(cercano.Center))
+            {
+                cercano.AddBuff(BuffID.ShadowFlame, 180);
+                NetMessage.SendData(54, -1, -1, NetworkText.Empty, cercano.whoAmI); // 54 = NpcUpdateBuff
+            }
+            TShock.Log.Info($"[Hakaishin] Defensa: {p.Name}, energía {(int)e.Energia}");
+        }
+
+        private bool HayAmenaza(Vector2 origen, out NPC cercano)
+        {
+            cercano = null;
+            float mejor = _cfg.RadioAmenaza;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (!npc.active || npc.friendly || npc.damage <= 0 || npc.life <= 0) continue;
+                float d = Vector2.Distance(origen, npc.Center);
+                if (d <= mejor) { mejor = d; cercano = npc; }
+            }
+            if (cercano != null) return true;
+
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile pr = Main.projectile[i];
+                if (pr.active && pr.hostile && pr.damage > 0 && Vector2.Distance(origen, pr.Center) <= _cfg.RadioAmenaza)
+                    return true;
+            }
+            return false;
+        }
+
+        // PvP: aquí el servidor sí puede bloquear el golpe antes de que llegue a la víctima.
+        private void AlRecibirDano(object sender, GetDataHandlers.PlayerDamageEventArgs args)
+        {
+            if (args.Handled || !args.PVP || !_estados.TryGetValue(args.ID, out Estado e)) return;
+
+            TSPlayer victima = TShock.Players[args.ID];
+            TSPlayer atacante = args.Player;
+            if (victima == null || atacante == null || atacante.Index == victima.Index) return;
+            if (Identidad(victima) != e.Identidad || !victima.HasPermission(Permiso)) return;
+            if (!victima.TPlayer.hostile || !atacante.TPlayer.hostile || !DefensaDisponible(e)) return;
+
+            Gastar(e, _cfg.CosteDefensa);
+            e.DefensaLista = _tick + _cfg.CooldownDefensaTicks;
+            args.Handled = true;
+            atacante.SetBuff(BuffID.Confused, 180);
+            TextoFlotante("Evadido", Color.MediumPurple, victima.TPlayer.Center);
+            TShock.Log.Info($"[Hakaishin] Evasión PvP: {victima.Name} contra {atacante.Name}, energía {(int)e.Energia}");
+        }
+
+        // ---------- Eventos ----------
+
+        private void AlSalir(LeaveEventArgs args) => _estados.Remove(args.Who);
+
+        private void AlMorirNpc(NpcKilledEventArgs args)
+        {
+            NPC npc = args.npc;
+            if (npc == null || npc.friendly || npc.CountsAsACritter) return;
+            if (_estados.TryGetValue(npc.lastInteraction, out Estado e) && e.Activo)
+                e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorBaja);
+        }
+
+        // ---------- Utilidades ----------
+
+        private static string Identidad(TSPlayer p) => $"{p.Name}|{p.Account?.ID ?? -1}";
+
+        // Usar una habilidad devuelve algo de energía, pero el gasto neto nunca es menor que 1.
+        private void Gastar(Estado e, float coste)
+        {
+            float neto = coste - Math.Min(_cfg.EnergiaPorHabilidad, coste - 1f);
+            e.Energia = Math.Max(0f, e.Energia - neto);
+        }
+
+        private bool EsEnemigoValido(NPC npc)
+        {
+            if (npc == null || !npc.active || npc.life <= 0) return false;
+            if (npc.friendly || npc.townNPC || npc.CountsAsACritter) return false;
+            if (npc.immortal || npc.dontTakeDamage) return false;
+            if (_cfg.NpcProtegidos.Contains(npc.type)) return false;
+            return !_cfg.ProtegerJefes || !EsJefe(npc);
+        }
+
+        private static bool EsJefe(NPC npc)
+        {
+            if (npc.boss || NPCID.Sets.ShouldBeCountedAsBoss[npc.type] || PartesDeJefe.Contains(npc.type)) return true;
+            int raiz = npc.realLife;
+            return raiz >= 0 && raiz < Main.maxNPCs && Main.npc[raiz].boss;
+        }
+
+        private NPC NpcMasCercano(Vector2 origen, float radio, out float distancia)
+        {
+            NPC mejor = null;
+            distancia = float.MaxValue;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (!EsEnemigoValido(npc)) continue;
+                float d = Vector2.Distance(origen, npc.Center);
+                if (d > radio || d >= distancia || ZonaProtegida(npc.Center)) continue;
+                mejor = npc;
+                distancia = d;
+            }
+            return mejor;
+        }
+
+        private bool RivalValido(TSPlayer yo, TSPlayer otro)
+        {
+            if (!_cfg.PvPHabilitado || otro == null || otro.Index == yo.Index) return false;
+            if (!otro.Active || otro.TPlayer == null || otro.Dead || otro.TPlayer.dead) return false;
+            if (!yo.TPlayer.hostile || !otro.TPlayer.hostile) return false;
+            if (yo.TPlayer.team != 0 && yo.TPlayer.team == otro.TPlayer.team) return false;
+            if (_cfg.JugadoresInmunes.Contains(otro.Name, StringComparer.OrdinalIgnoreCase)) return false;
+            return !ZonaProtegida(otro.TPlayer.Center);
+        }
+
+        private TSPlayer RivalMasCercano(TSPlayer yo, Vector2 origen, float radio, out float distancia)
+        {
+            TSPlayer mejor = null;
+            distancia = float.MaxValue;
+            foreach (TSPlayer otro in TShock.Players)
+            {
+                if (!RivalValido(yo, otro)) continue;
+                float d = Vector2.Distance(origen, otro.TPlayer.Center);
+                if (d > radio || d >= distancia) continue;
+                mejor = otro;
+                distancia = d;
+            }
+            return mejor;
+        }
+
+        private bool ZonaProtegida(Vector2 pos)
+        {
+            var regiones = TShock.Regions.InAreaRegion((int)(pos.X / 16f), (int)(pos.Y / 16f));
+            if (_cfg.BloquearEnCualquierRegion) return regiones.Any();
+            return regiones.Any(r => _cfg.RegionesProtegidas.Contains(r.Name, StringComparer.OrdinalIgnoreCase));
+        }
+
+        // El polvo (Dust) creado en el servidor no se ve: se usan partículas sincronizadas.
+        private static void Particulas(ParticleOrchestraType tipo, Vector2 pos)
+        {
+            ParticleOrchestrator.BroadcastOrRequestParticleSpawn(tipo,
+                new ParticleOrchestraSettings { PositionInWorld = pos });
+        }
+
+        private static void TextoFlotante(string texto, Color color, Vector2 pos)
+        {
+            TSPlayer.All.SendData(PacketTypes.CreateCombatTextExtended, texto, (int)color.PackedValue, pos.X, pos.Y);
+        }
+    }
+}
