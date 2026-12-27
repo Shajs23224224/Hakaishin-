@@ -439,8 +439,8 @@ namespace Hakaishin
             if (contraJugador) rival.DamagePlayer(_cfg.DanoPvP);
             else if (npc != null) Destruir(npc, p, e);
 
-            // Limpia proyectiles ajenos dentro del radio independiente (1-3 bloques),
-            // sin filtrar por tipo, daño o bandera hostile/friendly.
+            // Intercepta solo amenazas reales: proyectiles hostiles o PvP cuya trayectoria
+            // actual/proyectada puede cruzar la hitbox del jugador.
             int proyectilesDestruidos = DestruirProyectilesEnRadio(p, origen, radioProyectiles);
 
             // Si el Hakai solo interceptó proyectiles, evita que su efecto secundario
@@ -717,19 +717,104 @@ namespace Hakaishin
             return raiz >= 0 && raiz < Main.maxNPCs && Main.npc[raiz].boss;
         }
 
-        // Distribución exclusiva por lanzamiento: 25 % a 1 bloque, 50 % a 2 bloques
-        // y 25 % a 3 bloques. Un bloque equivale a 16 píxeles en Terraria.
+        // Distribución exclusiva por lanzamiento: 25 % a 2 bloques, 50 % a 3 bloques
+        // y 25 % a 4 bloques. Un bloque equivale a 16 píxeles en Terraria.
         private static float SeleccionarRadioIntercepcionProyectiles()
         {
             int tirada = Random.Shared.Next(0, 100);
-            if (tirada < 25) return 16f; // 25 %: 1 bloque
-            if (tirada < 75) return 32f; // 50 %: 2 bloques
-            return 48f;                  // 25 %: 3 bloques
+            if (tirada < 25) return 32f; // 25 %: 2 bloques
+            if (tirada < 75) return 48f; // 50 %: 3 bloques
+            return 64f;                  // 25 %: 4 bloques
         }
 
-        // Intercepta proyectiles de cualquier tipo dentro del círculo del Hakai.
-        // Se excluyen únicamente los que pertenecen al propio jugador para no cancelar
-        // sus disparos, armas canalizadas o esbirros.
+        // Clasificación funcional: no basta con estar cerca del jugador.
+        // aiStyle 1 corresponde al comportamiento balístico estándar de las flechas.
+        private enum CategoriaProyectil
+        {
+            Ninguno,
+            Hostil,
+            FlechaHostil,
+            PvP,
+            FlechaPvP
+        }
+
+        private CategoriaProyectil ClasificarProyectil(Projectile pr, TSPlayer protegido)
+        {
+            if (!pr.active || pr.owner == protegido.Index) return CategoriaProyectil.Ninguno;
+
+            bool esFlecha = pr.aiStyle == 1;
+            if (pr.hostile)
+                return esFlecha ? CategoriaProyectil.FlechaHostil : CategoriaProyectil.Hostil;
+
+            // Un proyectil friendly solo cuenta como amenaza si procede de un jugador
+            // PvP hostil y no pertenece al mismo equipo.
+            if (!pr.friendly || !_cfg.PvPHabilitado ||
+                pr.owner < 0 || pr.owner >= TShock.Players.Length)
+                return CategoriaProyectil.Ninguno;
+
+            TSPlayer atacante = TShock.Players[pr.owner];
+            if (atacante == null || !atacante.Active || atacante.TPlayer == null ||
+                atacante.Index == protegido.Index)
+                return CategoriaProyectil.Ninguno;
+
+            if (!atacante.TPlayer.hostile || !protegido.TPlayer.hostile)
+                return CategoriaProyectil.Ninguno;
+
+            if (atacante.TPlayer.team != 0 &&
+                atacante.TPlayer.team == protegido.TPlayer.team)
+                return CategoriaProyectil.Ninguno;
+
+            return esFlecha ? CategoriaProyectil.FlechaPvP : CategoriaProyectil.PvP;
+        }
+
+        private static bool EsFlecha(CategoriaProyectil categoria) =>
+            categoria == CategoriaProyectil.FlechaHostil ||
+            categoria == CategoriaProyectil.FlechaPvP;
+
+        // Predice el movimiento durante 45 ticks y comprueba intersección geométrica
+        // real con la hitbox del jugador. Las flechas incorporan gravedad aproximada;
+        // una flecha que pasa por encima de la cabeza no se elimina si no cruza el cuerpo.
+        private static bool TrayectoriaPuedeImpactar(Projectile pr, Player jugador, bool esFlecha)
+        {
+            Rectangle hitboxJugador = jugador.Hitbox;
+            int ancho = Math.Max(pr.width, 1);
+            int alto = Math.Max(pr.height, 1);
+
+            Vector2 posicion = pr.position;
+            Rectangle hitboxActual = new Rectangle((int)posicion.X, (int)posicion.Y, ancho, alto);
+            if (hitboxActual.Intersects(hitboxJugador)) return true;
+
+            Vector2 velocidad = pr.velocity;
+            if (velocidad.LengthSquared() < 0.01f) return false;
+
+            const int horizontePrediccion = 45;
+            for (int tick = 0; tick < horizontePrediccion; tick++)
+            {
+                // El AI estándar de flechas aplica gravedad vertical progresiva.
+                if (esFlecha && velocidad.Y < 16f)
+                    velocidad.Y += 0.1f;
+
+                posicion += velocidad;
+                Rectangle hitboxFutura = new Rectangle((int)posicion.X, (int)posicion.Y, ancho, alto);
+                if (hitboxFutura.Intersects(hitboxJugador)) return true;
+            }
+
+            return false;
+        }
+
+        // Usa el mismo filtro en búsqueda y destrucción para que el Hakai no active
+        // ni consuma energía por proyectiles inofensivos que solo atraviesan el radio.
+        private bool DebeInterceptarProyectil(Projectile pr, TSPlayer protegido, Vector2 origen, float radio)
+        {
+            if (!pr.active || pr.owner == protegido.Index) return false;
+            if (Vector2.DistanceSquared(origen, pr.Center) > radio * radio) return false;
+
+            CategoriaProyectil categoria = ClasificarProyectil(pr, protegido);
+            if (categoria == CategoriaProyectil.Ninguno) return false;
+
+            return TrayectoriaPuedeImpactar(pr, protegido.TPlayer, EsFlecha(categoria));
+        }
+
         private Projectile ProyectilMasCercano(Vector2 origen, float radio, TSPlayer p, out float distancia)
         {
             Projectile mejor = null;
@@ -737,10 +822,10 @@ namespace Hakaishin
             for (int i = 0; i < Main.maxProjectiles; i++)
             {
                 Projectile pr = Main.projectile[i];
-                if (!pr.active || pr.owner == p.Index) continue;
+                if (!DebeInterceptarProyectil(pr, p, origen, radio)) continue;
 
                 float d = Vector2.Distance(origen, pr.Center);
-                if (d > radio || d >= distancia) continue;
+                if (d >= distancia) continue;
                 mejor = pr;
                 distancia = d;
             }
@@ -750,13 +835,10 @@ namespace Hakaishin
         private int DestruirProyectilesEnRadio(TSPlayer p, Vector2 origen, float radio)
         {
             int destruidos = 0;
-            float radioCuadrado = radio * radio;
             for (int i = 0; i < Main.maxProjectiles; i++)
             {
                 Projectile pr = Main.projectile[i];
-                if (!pr.active || pr.owner == p.Index) continue;
-
-                if (Vector2.DistanceSquared(origen, pr.Center) > radioCuadrado) continue;
+                if (!DebeInterceptarProyectil(pr, p, origen, radio)) continue;
 
                 int clave = pr.key;
                 int propietario = pr.owner;
