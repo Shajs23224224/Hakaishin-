@@ -418,8 +418,10 @@ namespace Hakaishin
 
             NPC npc = NpcMasCercano(origen, radioObjetivos, out float distNpc);
             TSPlayer rival = RivalMasCercano(p, origen, radioObjetivos, out float distRival);
-            Projectile proyectil = ProyectilMasCercano(origen, radioProyectiles, p, out float distProyectil);
-            if (npc == null && rival == null && proyectil == null) return;
+            // Se captura una instantánea de TODOS los proyectiles peligrosos dentro
+            // del radio de esta activación. No se selecciona uno como objetivo único.
+            List<Projectile> proyectiles = ProyectilesInterceptablesEnRadio(origen, radioProyectiles, p);
+            if (npc == null && rival == null && proyectiles.Count == 0) return;
 
             // El coste base ya está reducido al 50 %. Cada lanzamiento tiene además
             // un 50 % de probabilidad de recibir otro descuento del 50 %.
@@ -432,16 +434,24 @@ namespace Hakaishin
             e.HakaiListo = _tick + _cfg.CooldownHakaiTicks;
 
             bool contraJugador = rival != null && distRival < distNpc;
-            Vector2 pos = contraJugador ? rival.TPlayer.Center : npc != null ? npc.Center : proyectil.Center;
-            string nombre = contraJugador ? rival.Name : npc != null ? npc.FullName : $"proyectil tipo {proyectil.type}";
-            float distancia = contraJugador ? distRival : npc != null ? distNpc : distProyectil;
+            Vector2 pos = contraJugador
+                ? rival.TPlayer.Center
+                : npc != null ? npc.Center : proyectiles[0].Center;
+            string nombre = contraJugador
+                ? rival.Name
+                : npc != null ? npc.FullName : $"{proyectiles.Count} proyectiles";
+            float distancia = contraJugador
+                ? distRival
+                : npc != null ? distNpc : Vector2.Distance(origen, proyectiles[0].Center);
 
             if (contraJugador) rival.DamagePlayer(_cfg.DanoPvP);
             else if (npc != null) Destruir(npc, p, e);
 
             // Intercepta solo amenazas reales: proyectiles hostiles o PvP cuya trayectoria
             // actual/proyectada puede cruzar la hitbox del jugador.
-            int proyectilesDestruidos = DestruirProyectilesEnRadio(p, origen, radioProyectiles);
+            // Una sola activación elimina en lote todos los proyectiles capturados,
+            // incluso si el Hakai también alcanzó a un NPC o a un rival.
+            int proyectilesDestruidos = DestruirProyectiles(proyectiles);
 
             // Si el Hakai solo interceptó proyectiles, evita que su efecto secundario
             // de explosión altere bloques o dañe jugadores en el punto de intercepción.
@@ -815,30 +825,27 @@ namespace Hakaishin
             return TrayectoriaPuedeImpactar(pr, protegido.TPlayer, EsFlecha(categoria));
         }
 
-        private Projectile ProyectilMasCercano(Vector2 origen, float radio, TSPlayer p, out float distancia)
+        // Devuelve una instantánea completa de las amenazas interceptables en el radio.
+        // La selección por lote evita que el resultado dependa de un único proyectil cercano.
+        private List<Projectile> ProyectilesInterceptablesEnRadio(Vector2 origen, float radio, TSPlayer p)
         {
-            Projectile mejor = null;
-            distancia = float.MaxValue;
+            var candidatos = new List<Projectile>();
             for (int i = 0; i < Main.maxProjectiles; i++)
             {
                 Projectile pr = Main.projectile[i];
-                if (!DebeInterceptarProyectil(pr, p, origen, radio)) continue;
-
-                float d = Vector2.Distance(origen, pr.Center);
-                if (d >= distancia) continue;
-                mejor = pr;
-                distancia = d;
+                if (DebeInterceptarProyectil(pr, p, origen, radio))
+                    candidatos.Add(pr);
             }
-            return mejor;
+            return candidatos;
         }
 
-        private int DestruirProyectilesEnRadio(TSPlayer p, Vector2 origen, float radio)
+        // Destruye todos los proyectiles de la instantánea con un solo coste y cooldown de Hakai.
+        private int DestruirProyectiles(List<Projectile> proyectiles)
         {
             int destruidos = 0;
-            for (int i = 0; i < Main.maxProjectiles; i++)
+            foreach (Projectile pr in proyectiles)
             {
-                Projectile pr = Main.projectile[i];
-                if (!DebeInterceptarProyectil(pr, p, origen, radio)) continue;
+                if (pr == null || !pr.active) continue;
 
                 int clave = pr.key;
                 int propietario = pr.owner;
