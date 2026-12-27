@@ -22,7 +22,7 @@ namespace Hakaishin
         public int IntervaloHakaiTicks = 10;
         public float RadioHakai = 640f;
         public int CooldownHakaiTicks = 30;
-        public float CosteHakai = 35f;
+        public float CosteHakai = 17.5f;
         public bool ProtegerJefes = false;
         public float PorcentajeVidaJefe = 100f; // 100 = el Hakai destruye al jefe de un golpe
         public bool BorrarSinBotin = false;     // no se aplica a jefes
@@ -43,8 +43,8 @@ namespace Hakaishin
 
         public float EnergiaMaxima = 100f;
         public float EnergiaInicial = 50f;
-        public float EnergiaPorSegundo = 3f;
-        public float EnergiaPorHabilidad = 2f;
+        public float EnergiaPorSegundo = 4f;
+        public float EnergiaPorHabilidad = 5f;
         public float EnergiaPorBaja = 8f;
 
         public int CooldownEsferasTicks = 36;
@@ -108,6 +108,13 @@ namespace Hakaishin
         public long HakaiListo, EsferasListas, AuraLista, DefensaLista;
     }
 
+    internal class ModoPersistente
+    {
+        public string Identidad;
+        public bool Pausado;
+        public bool AutorizadoAlActivar;
+    }
+
     [ApiVersion(2, 1)]
     public class HakaishinPlugin : TerrariaPlugin
     {
@@ -119,6 +126,7 @@ namespace Hakaishin
         public override string Description => "Modo Hakaishin con habilidades automáticas";
 
         private static string RutaConfig => Path.Combine(TShock.SavePath, "Hakaishin.json");
+        private static string RutaEstados => Path.Combine(TShock.SavePath, "HakaishinPlayers.json");
 
         private readonly Dictionary<string, Estado> _estados = new Dictionary<string, Estado>(StringComparer.OrdinalIgnoreCase);
         private Config _cfg = new Config();
@@ -139,6 +147,7 @@ namespace Hakaishin
         public override void Initialize()
         {
             CargarConfig();
+            CargarEstadosPersistentes();
             ServerApi.Hooks.GameUpdate.Register(this, AlActualizar);
             ServerApi.Hooks.ServerLeave.Register(this, AlSalir);
             ServerApi.Hooks.NpcKilled.Register(this, AlMorirNpc);
@@ -163,6 +172,7 @@ namespace Hakaishin
                 GetDataHandlers.PlayerDamage.UnRegister(AlRecibirDano);
                 GeneralHooks.ReloadEvent -= AlRecargar;
                 Commands.ChatCommands.Remove(_comando);
+                GuardarEstadosPersistentes();
                 _estados.Clear();
             }
             base.Dispose(disposing);
@@ -187,6 +197,64 @@ namespace Hakaishin
             {
                 TShock.Log.ConsoleError($"[Hakaishin] Config no válida, se mantiene la anterior: {ex.Message}");
                 return false;
+            }
+        }
+
+        private void CargarEstadosPersistentes()
+        {
+            try
+            {
+                if (!File.Exists(RutaEstados)) return;
+
+                var guardados = JsonConvert.DeserializeObject<List<ModoPersistente>>(File.ReadAllText(RutaEstados));
+                if (guardados == null) return;
+
+                foreach (ModoPersistente guardado in guardados)
+                {
+                    if (guardado == null || string.IsNullOrWhiteSpace(guardado.Identidad)) continue;
+
+                    _estados[guardado.Identidad] = new Estado
+                    {
+                        Identidad = guardado.Identidad,
+                        Activo = true,
+                        Pausado = guardado.Pausado,
+                        AutorizadoAlActivar = guardado.AutorizadoAlActivar,
+                        Energia = _cfg.EnergiaInicial,
+                        AuraLista = _tick
+                    };
+                }
+
+                TShock.Log.ConsoleInfo($"[Hakaishin] Se restauraron {_estados.Count} modos persistentes.");
+            }
+            catch (Exception ex)
+            {
+                TShock.Log.ConsoleError($"[Hakaishin] No se pudieron restaurar los modos persistentes: {ex.Message}");
+            }
+        }
+
+        private void GuardarEstadosPersistentes()
+        {
+            try
+            {
+                Directory.CreateDirectory(TShock.SavePath);
+                var guardados = _estados.Values
+                    .Where(e => e.Activo)
+                    .Select(e => new ModoPersistente
+                    {
+                        Identidad = e.Identidad,
+                        Pausado = e.Pausado,
+                        AutorizadoAlActivar = e.AutorizadoAlActivar
+                    })
+                    .OrderBy(e => e.Identidad, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                string temporal = RutaEstados + ".tmp";
+                File.WriteAllText(temporal, JsonConvert.SerializeObject(guardados, Formatting.Indented));
+                File.Move(temporal, RutaEstados, true);
+            }
+            catch (Exception ex)
+            {
+                TShock.Log.ConsoleError($"[Hakaishin] No se pudieron guardar los modos persistentes: {ex.Message}");
             }
         }
 
@@ -255,12 +323,14 @@ namespace Hakaishin
                     e.Activo = true;
                     e.Pausado = false;
                     e.AutorizadoAlActivar = ejecutor.HasPermission(Permiso);
+                    GuardarEstadosPersistentes();
                     ejecutor.SendSuccessMessage($"Modo Hakaishin concedido a {objetivo.Name}.");
                     objetivo.SendSuccessMessage("Has recibido el modo Hakaishin.");
                     break;
 
                 case "off":
                     if (e != null) e.Activo = false;
+                    GuardarEstadosPersistentes();
                     ejecutor.SendInfoMessage($"Modo Hakaishin desactivado para {objetivo.Name}.");
                     objetivo.SendInfoMessage("Tu modo Hakaishin ha sido desactivado por un administrador.");
                     break;
@@ -269,6 +339,7 @@ namespace Hakaishin
                 case "resume":
                     if (e == null || !e.Activo) { ejecutor.SendErrorMessage($"'{objetivo.Name}' no tiene el modo Hakaishin activo."); return; }
                     e.Pausado = accion == "pause";
+                    GuardarEstadosPersistentes();
                     ejecutor.SendInfoMessage(e.Pausado ? $"Hakaishin pausado para {objetivo.Name}." : $"Hakaishin reanudado para {objetivo.Name}.");
                     objetivo.SendInfoMessage(e.Pausado ? "Tus habilidades Hakaishin están pausadas." : "Tus habilidades Hakaishin se han reanudado.");
                     break;
@@ -330,7 +401,7 @@ namespace Hakaishin
 
         private void IntentarHakai(TSPlayer p, Estado e)
         {
-            if (_tick < e.HakaiListo || e.Energia < _cfg.CosteHakai) return;
+            if (_tick < e.HakaiListo) return;
             Vector2 origen = p.TPlayer.Center;
             if (ZonaProtegida(origen)) return;
 
@@ -338,8 +409,14 @@ namespace Hakaishin
             TSPlayer rival = RivalMasCercano(p, origen, _cfg.RadioHakai, out float distRival);
             if (npc == null && rival == null) return;
 
+            // El coste base ya está reducido al 50 %. Cada lanzamiento tiene además
+            // un 50 % de probabilidad de recibir otro descuento del 50 %.
+            bool descuentoExtra = Random.Shared.Next(0, 2) == 0;
+            float coste = descuentoExtra ? _cfg.CosteHakai * 0.5f : _cfg.CosteHakai;
+            if (e.Energia < coste) return;
+
             // Cobrar antes de actuar.
-            Gastar(e, _cfg.CosteHakai);
+            Gastar(e, coste);
             e.HakaiListo = _tick + _cfg.CooldownHakaiTicks;
 
             bool contraJugador = rival != null && distRival < distNpc;
@@ -352,7 +429,7 @@ namespace Hakaishin
 
             Explosion(p, pos, contraJugador ? rival : null);
             TextoFlotante("HAKAI", new Color(190, 60, 255), pos);
-            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, energía {(int)e.Energia}");
+            TShock.Log.Info($"[Hakaishin] Hakai: {p.Name} -> {nombre}, {distancia / 16f:0.0} bloques, coste {coste:0.##}{(descuentoExtra ? \" (50% adicional)\" : \"\")}, energía {(int)e.Energia}");
         }
 
         // Un jefe con varias partes cuenta como un solo enemigo.
@@ -581,7 +658,7 @@ namespace Hakaishin
 
         // ---------- Eventos ----------
 
-        private void AlSalir(LeaveEventArgs args) { /* El modo persiste hasta /hakaishin off <nombre>. */ }
+        private void AlSalir(LeaveEventArgs args) { GuardarEstadosPersistentes(); /* El modo persiste hasta /hakaishin off <nombre>. */ }
 
         private void AlMorirNpc(NpcKilledEventArgs args)
         {
