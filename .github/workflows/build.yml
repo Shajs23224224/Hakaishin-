@@ -1,0 +1,56 @@
+name: Build Hakaishin (.NET 9)
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hakaishin-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Restore and compile plugin
+    runs-on: windows-latest
+    steps:
+      - name: Download source code
+        uses: actions/checkout@v4
+
+      - name: Install .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Show installed SDK
+        run: dotnet --info
+
+      - name: Restore NuGet dependencies
+        run: dotnet restore Hakaishin/Hakaishin.csproj
+
+      - name: Compile in Release mode
+        run: dotnet build Hakaishin/Hakaishin.csproj --configuration Release --no-restore
+
+      - name: Verify DLL was generated
+        shell: pwsh
+        run: |
+          $dll = "Hakaishin/bin/Release/net9.0/Hakaishin.dll"
+          if (-not (Test-Path $dll)) {
+            throw "Build reported success, but the DLL was not found at $dll"
+          }
+          Get-Item $dll | Format-List FullName, Length, LastWriteTime
+
+      - name: Upload Hakaishin.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hakaishin-dll
+          path: Hakaishin/bin/Release/net9.0/Hakaishin.dll
+          if-no-files-found: error
+          retention-days: 30
