@@ -123,3 +123,36 @@ Haz una copia del mundo antes de probar la destrucción de bloques.
 - Error `CS####`: es un error del compilador en el código o en una API utilizada; consulta la salida completa de la ejecución de GitHub Actions o de `dotnet build`. No instales DLL aleatorias para intentar ocultarlo.
 
 **Estado de validación:** el workflow automatiza la compilación, pero el código no debe considerarse compilado ni probado hasta que una ejecución de GitHub Actions termine correctamente.
+
+
+## Aura de Aniquilación (PvE y PvP)
+
+La habilidad Aura se ejecuta automáticamente mientras el modo Hakaishin está activo y no pausado. El pulso de combate se realiza cada 60 ticks (1 segundo), con un radio circular de 96 píxeles (6 bloques) y afecta simultáneamente a todos los objetivos válidos.
+
+- **PvE:** todos los NPC hostiles dentro del radio reciben 15 puntos de daño por pulso. Se respetan NPC protegidos, jefes cuando `ProtegerJefes` está activado y regiones protegidas.
+- **PvP:** puede afectar a varios rivales simultáneamente si el atacante y cada objetivo tienen PvP activado. No afecta al propietario, compañeros del mismo equipo ni nombres incluidos en `JugadoresInmunes`. Requiere `PvPHabilitado` y `AuraPvPHabilitada`.
+- **Exposición progresiva:** tras 1 segundo aplica Slow; tras 3 segundos añade Weak; tras 5 segundos añade Shadowflame y daño adicional por pulso. Si el objetivo sale del radio, su exposición se reinicia.
+- **Energía:** consume 2 puntos netos por pulso cuando existe al menos un objetivo válido, sin multiplicar el coste por cantidad de objetivos.
+- **Protección:** la habilidad no afecta objetivos dentro de regiones protegidas y no se ejecuta si el propietario está en una región bloqueada según la configuración existente.
+
+### Parámetros de Hakaishin.json
+
+```json
+{
+  "IntervaloAuraTicks": 60,
+  "AuraAniquilacionHabilitada": true,
+  "AuraPvPHabilitada": true,
+  "RadioAuraAniquilacion": 96,
+  "DanoAuraPvE": 15,
+  "DanoAuraPvP": 5,
+  "CosteAuraPorPulso": 2,
+  "DuracionDebilitamientoTicks": 120,
+  "AuraTiempoDebilitamientoTicks": 60,
+  "AuraTiempoDebilitamientoMedioTicks": 180,
+  "AuraTiempoDestruccionTicks": 300,
+  "DanoAuraExtraPvE": 5,
+  "DanoAuraExtraPvP": 2
+}
+```
+
+Las duraciones y umbrales se expresan en ticks (60 ticks = 1 segundo); las distancias, en píxeles (16 píxeles = 1 bloque). Los valores son configurables y se normalizan al cargar el archivo.

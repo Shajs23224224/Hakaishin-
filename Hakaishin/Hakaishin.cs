@@ -57,8 +57,20 @@ namespace Hakaishin
         public float RadioEsferas = 640f;
         public bool EsferasSinObjetivo = false;
 
-        public int IntervaloAuraTicks = 45;
+        public int IntervaloAuraTicks = 60;
         public bool AuraConLuz = true;
+        public bool AuraAniquilacionHabilitada = true;
+        public bool AuraPvPHabilitada = true;
+        public float RadioAuraAniquilacion = 96f;
+        public int DanoAuraPvE = 15;
+        public int DanoAuraPvP = 5;
+        public float CosteAuraPorPulso = 2f;
+        public int DuracionDebilitamientoTicks = 120;
+        public int AuraTiempoDebilitamientoTicks = 60;
+        public int AuraTiempoDebilitamientoMedioTicks = 180;
+        public int AuraTiempoDestruccionTicks = 300;
+        public int DanoAuraExtraPvE = 5;
+        public int DanoAuraExtraPvP = 2;
 
         public int CooldownDefensaTicks = 180;
         public float CosteDefensa = 20f;
@@ -78,7 +90,17 @@ namespace Hakaishin
             CosteHakai = Math.Max(CosteHakai, 5f);
             CooldownEsferasTicks = Math.Max(CooldownEsferasTicks, 30);
             CosteEsferas = Math.Max(CosteEsferas, 3f);
-            IntervaloAuraTicks = Math.Max(IntervaloAuraTicks, 30);
+            IntervaloAuraTicks = Math.Clamp(IntervaloAuraTicks, 30, 300);
+            RadioAuraAniquilacion = Math.Clamp(RadioAuraAniquilacion, 16f, 320f);
+            DanoAuraPvE = Math.Clamp(DanoAuraPvE, 0, 30000);
+            DanoAuraPvP = Math.Clamp(DanoAuraPvP, 0, 30000);
+            CosteAuraPorPulso = Math.Max(CosteAuraPorPulso, 0f);
+            DuracionDebilitamientoTicks = Math.Clamp(DuracionDebilitamientoTicks, 60, 600);
+            AuraTiempoDebilitamientoTicks = Math.Max(AuraTiempoDebilitamientoTicks, IntervaloAuraTicks);
+            AuraTiempoDebilitamientoMedioTicks = Math.Max(AuraTiempoDebilitamientoMedioTicks, AuraTiempoDebilitamientoTicks + IntervaloAuraTicks);
+            AuraTiempoDestruccionTicks = Math.Max(AuraTiempoDestruccionTicks, AuraTiempoDebilitamientoMedioTicks + IntervaloAuraTicks);
+            DanoAuraExtraPvE = Math.Clamp(DanoAuraExtraPvE, 0, 30000);
+            DanoAuraExtraPvP = Math.Clamp(DanoAuraExtraPvP, 0, 30000);
             CooldownDefensaTicks = Math.Max(CooldownDefensaTicks, 180);
             CosteDefensa = Math.Max(CosteDefensa, 3f);
             DuracionShadowDodgeTicks = Math.Clamp(DuracionShadowDodgeTicks, 60, 1800);
@@ -113,6 +135,13 @@ namespace Hakaishin
         public long HakaiListo, EsferasListas, AuraLista, DefensaLista;
     }
 
+    internal class ExposicionAura
+    {
+        public int Ticks;
+        public int TipoNpc = -1;
+        public int VidaMaximaNpc = -1;
+    }
+
     internal class ModoPersistente
     {
         public string Identidad;
@@ -134,6 +163,7 @@ namespace Hakaishin
         private static string RutaEstados => Path.Combine(TShock.SavePath, "HakaishinPlayers.json");
 
         private readonly Dictionary<string, Estado> _estados = new Dictionary<string, Estado>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ExposicionAura> _exposicionesAura = new Dictionary<string, ExposicionAura>(StringComparer.OrdinalIgnoreCase);
         private Config _cfg = new Config();
         private Command _comando;
         private long _tick;
@@ -179,6 +209,7 @@ namespace Hakaishin
                 Commands.ChatCommands.Remove(_comando);
                 GuardarEstadosPersistentes();
                 _estados.Clear();
+                _exposicionesAura.Clear();
             }
             base.Dispose(disposing);
         }
@@ -373,12 +404,18 @@ namespace Hakaishin
                     x != null && x.Active && x.ConnectionAlive && x.TPlayer != null &&
                     string.Equals(Identidad(x), par.Key, StringComparison.OrdinalIgnoreCase));
 
-                if (p == null) continue;
-                if (p.Dead || p.TPlayer.dead) continue;
-                if (!e.Activo) continue;
+                if (p == null)
+                {
+                    LimpiarExposicionAura(par.Key);
+                    continue;
+                }
+                if (p.Dead || p.TPlayer.dead || !e.Activo || e.Pausado || !e.AutorizadoAlActivar)
+                {
+                    LimpiarExposicionAura(par.Key);
+                    continue;
+                }
 
                 e.Energia = Math.Min(_cfg.EnergiaMaxima, e.Energia + _cfg.EnergiaPorSegundo / 60f);
-                if (e.Pausado || !e.AutorizadoAlActivar) continue;
 
                 try
                 {
@@ -606,15 +643,172 @@ namespace Hakaishin
             TShock.Log.Info($"[Hakaishin] Esfera: {p.Name} -> {nombre}, energía {(int)e.Energia}");
         }
 
-        // ---------- Aura ----------
+        // ---------- Aura de Aniquilación ----------
 
         private void Aura(TSPlayer p, Estado e)
         {
             e.AuraLista = _tick + _cfg.IntervaloAuraTicks;
+            Vector2 origen = p.TPlayer.Center;
+
             for (int dx = -24; dx <= 24; dx += 24)
-                Particulas(ParticleOrchestraType.BlackLightningSmall, p.TPlayer.Center + new Vector2(dx, 0));
+                Particulas(ParticleOrchestraType.BlackLightningSmall, origen + new Vector2(dx, 0));
             // El servidor no puede emitir luz: se usa el buff Shine.
             if (_cfg.AuraConLuz) p.SetBuff(BuffID.Shine, _cfg.IntervaloAuraTicks + 120);
+
+            string identidad = Identidad(p);
+            if (!_cfg.AuraAniquilacionHabilitada || ZonaProtegida(origen))
+            {
+                LimpiarExposicionAura(identidad);
+                return;
+            }
+
+            string prefijo = identidad + "|";
+            var vistos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var npcObjetivos = new List<NPC>();
+            var jugadoresObjetivo = new List<TSPlayer>();
+            float radioCuadrado = _cfg.RadioAuraAniquilacion * _cfg.RadioAuraAniquilacion;
+
+            // PvE: todos los NPC hostiles válidos dentro del campo, no solo el más cercano.
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (!EsEnemigoValido(npc) || ZonaProtegida(npc.Center)) continue;
+                if (Vector2.DistanceSquared(origen, npc.Center) > radioCuadrado) continue;
+
+                string clave = prefijo + "NPC:" + npc.whoAmI;
+                vistos.Add(clave);
+                npcObjetivos.Add(npc);
+            }
+
+            // PvP: solo rivales hostiles, nunca el propietario, aliados del mismo equipo
+            // ni jugadores inmunes. RivalValido también respeta las regiones protegidas.
+            if (_cfg.AuraPvPHabilitada && _cfg.PvPHabilitado && p.TPlayer.hostile)
+            {
+                foreach (TSPlayer otro in TShock.Players)
+                {
+                    if (!RivalValido(p, otro)) continue;
+                    if (Vector2.DistanceSquared(origen, otro.TPlayer.Center) > radioCuadrado) continue;
+
+                    string clave = prefijo + "PLAYER:" + Identidad(otro);
+                    vistos.Add(clave);
+                    jugadoresObjetivo.Add(otro);
+                }
+            }
+
+            // Salir del radio reinicia inmediatamente la exposición progresiva.
+            LimpiarExposicionesNoVistas(prefijo, vistos);
+            if (npcObjetivos.Count == 0 && jugadoresObjetivo.Count == 0) return;
+
+            // El coste se cobra una vez por pulso, no por cada objetivo.
+            // Se compensa el reembolso general de habilidad para que el coste neto
+            // coincida exactamente con CosteAuraPorPulso.
+            if (e.Energia < _cfg.CosteAuraPorPulso) return;
+            if (_cfg.CosteAuraPorPulso > 0f)
+                Gastar(e, _cfg.CosteAuraPorPulso + _cfg.EnergiaPorHabilidad);
+
+            foreach (NPC npc in npcObjetivos)
+            {
+                string clave = prefijo + "NPC:" + npc.whoAmI;
+                ExposicionAura exposicion = ObtenerExposicionNpc(clave, npc);
+                AvanzarExposicion(exposicion);
+
+                int etapa = EtapaAura(exposicion.Ticks);
+                AplicarDebilitamientosNpc(npc, etapa);
+
+                int dano = _cfg.DanoAuraPvE + (etapa >= 3 ? _cfg.DanoAuraExtraPvE : 0);
+                if (dano <= 0 || !npc.active || npc.life <= 0) continue;
+
+                npc.playerInteraction[p.Index] = true;
+                npc.lastInteraction = p.Index;
+                TSPlayer.Server.StrikeNPC(npc.whoAmI, Math.Min(dano + npc.defense, 30000), 0f, 0);
+            }
+
+            foreach (TSPlayer otro in jugadoresObjetivo)
+            {
+                string clave = prefijo + "PLAYER:" + Identidad(otro);
+                ExposicionAura exposicion = ObtenerExposicionJugador(clave);
+                AvanzarExposicion(exposicion);
+
+                int etapa = EtapaAura(exposicion.Ticks);
+                AplicarDebilitamientosJugador(otro, etapa);
+
+                int dano = _cfg.DanoAuraPvP + (etapa >= 3 ? _cfg.DanoAuraExtraPvP : 0);
+                if (dano > 0 && otro.Active && !otro.Dead)
+                    otro.DamagePlayer(dano);
+            }
+
+            TShock.Log.Info($"[Hakaishin] Aura de Aniquilación: {p.Name}, NPC afectados {npcObjetivos.Count}, jugadores afectados {jugadoresObjetivo.Count}, coste {_cfg.CosteAuraPorPulso:0.##}, energía {(int)e.Energia}");
+        }
+
+        private ExposicionAura ObtenerExposicionNpc(string clave, NPC npc)
+        {
+            if (!_exposicionesAura.TryGetValue(clave, out ExposicionAura exposicion) ||
+                exposicion.TipoNpc != npc.type || exposicion.VidaMaximaNpc != npc.lifeMax)
+            {
+                exposicion = new ExposicionAura { TipoNpc = npc.type, VidaMaximaNpc = npc.lifeMax };
+                _exposicionesAura[clave] = exposicion;
+            }
+            return exposicion;
+        }
+
+        private ExposicionAura ObtenerExposicionJugador(string clave)
+        {
+            if (!_exposicionesAura.TryGetValue(clave, out ExposicionAura exposicion))
+            {
+                exposicion = new ExposicionAura();
+                _exposicionesAura[clave] = exposicion;
+            }
+            return exposicion;
+        }
+
+        private void AvanzarExposicion(ExposicionAura exposicion)
+        {
+            exposicion.Ticks = Math.Min(_cfg.AuraTiempoDestruccionTicks,
+                exposicion.Ticks + _cfg.IntervaloAuraTicks);
+        }
+
+        private int EtapaAura(int ticks)
+        {
+            if (ticks >= _cfg.AuraTiempoDestruccionTicks) return 3;
+            if (ticks >= _cfg.AuraTiempoDebilitamientoMedioTicks) return 2;
+            if (ticks >= _cfg.AuraTiempoDebilitamientoTicks) return 1;
+            return 0;
+        }
+
+        private void AplicarDebilitamientosNpc(NPC npc, int etapa)
+        {
+            if (etapa >= 1) npc.AddBuff(BuffID.Slow, _cfg.DuracionDebilitamientoTicks);
+            if (etapa >= 2) npc.AddBuff(BuffID.Weak, _cfg.DuracionDebilitamientoTicks);
+            if (etapa >= 3) npc.AddBuff(BuffID.ShadowFlame, _cfg.DuracionDebilitamientoTicks);
+            if (etapa > 0) NetMessage.SendData(54, -1, -1, NetworkText.Empty, npc.whoAmI);
+        }
+
+        private void AplicarDebilitamientosJugador(TSPlayer objetivo, int etapa)
+        {
+            if (etapa >= 1) AplicarBuffJugador(objetivo, BuffID.Slow);
+            if (etapa >= 2) AplicarBuffJugador(objetivo, BuffID.Weak);
+            if (etapa >= 3) AplicarBuffJugador(objetivo, BuffID.ShadowFlame);
+        }
+
+        private void AplicarBuffJugador(TSPlayer objetivo, int buff)
+        {
+            objetivo.TPlayer.AddBuff(buff, _cfg.DuracionDebilitamientoTicks);
+            objetivo.SetBuff(buff, _cfg.DuracionDebilitamientoTicks, true);
+        }
+
+        private void LimpiarExposicionAura(string identidad)
+        {
+            string prefijo = identidad + "|";
+            foreach (string clave in _exposicionesAura.Keys
+                .Where(k => k.StartsWith(prefijo, StringComparison.OrdinalIgnoreCase)).ToList())
+                _exposicionesAura.Remove(clave);
+        }
+
+        private void LimpiarExposicionesNoVistas(string prefijo, HashSet<string> vistos)
+        {
+            foreach (string clave in _exposicionesAura.Keys
+                .Where(k => k.StartsWith(prefijo, StringComparison.OrdinalIgnoreCase) && !vistos.Contains(k)).ToList())
+                _exposicionesAura.Remove(clave);
         }
 
         // ---------- Defensa ----------

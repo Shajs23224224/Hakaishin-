@@ -24,7 +24,7 @@
   "VelocidadEsfera": 12,
   "RadioEsferas": 640,
   "EsferasSinObjetivo": false,
-  "IntervaloAuraTicks": 45,
+  "IntervaloAuraTicks": 60,
   "AuraConLuz": true,
   "CooldownDefensaTicks": 180,
   "CosteDefensa": 20,
@@ -50,5 +50,17 @@
     222,
     223,
     226
-  ]
+  ],
+  "AuraAniquilacionHabilitada": true,
+  "AuraPvPHabilitada": true,
+  "RadioAuraAniquilacion": 96,
+  "DanoAuraPvE": 15,
+  "DanoAuraPvP": 5,
+  "CosteAuraPorPulso": 2,
+  "DuracionDebilitamientoTicks": 120,
+  "AuraTiempoDebilitamientoTicks": 60,
+  "AuraTiempoDebilitamientoMedioTicks": 180,
+  "AuraTiempoDestruccionTicks": 300,
+  "DanoAuraExtraPvE": 5,
+  "DanoAuraExtraPvP": 2
 }
